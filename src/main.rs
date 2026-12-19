@@ -199,6 +199,8 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             }
             "--no-decode" => options.no_decode = true,
             "--overwrite" => options.overwrite = true,
+            // Flat layout is the default now; keep the old flag as a no-op.
+            "--flat" => {}
             "--domain" => options.domains.push(value(&mut i, "--domain")?),
             "--timeout" => {
                 options.timeout = parse_number(&value(&mut i, "--timeout")?, "--timeout", 1, 600)?;
@@ -935,7 +937,7 @@ mod tests {
         assert!(parse(&["123", "--page", "0"]).is_err());
         assert!(parse(&["123", "--month", "2"]).is_err());
         assert!(parse(&["123", "--unknown"]).is_err());
-        assert!(parse(&["123", "--flat"]).is_err());
+        assert!(parse(&["123", "--flat"]).is_ok());
         assert!(parse(&["info"]).is_err());
         assert!(parse(&["info", "1", "2"]).is_err());
     }
