@@ -10,7 +10,7 @@ fn main() -> jmcomic::Result<()> {
         eprintln!("usage: download_album <album-id> [output-dir]");
         std::process::exit(2);
     };
-    let output = args.next().unwrap_or_else(|| "./downloads".to_string());
+    let output = args.next().unwrap_or_else(|| ".".to_string());
 
     let client = JmClient::api()?;
     let options = DownloadOptions::new(output);

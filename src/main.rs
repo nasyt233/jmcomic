@@ -1,8 +1,9 @@
 //! `jmcomic` terminal tool: search and download.
 
 use jmcomic::{
-    order, pack_files, pack_paths, parse_id, time_range, DirRule, DownloadOptions,
-    DownloadProgress, DownloadReport, JmClient, JmOption, PackFormat, SearchPage, SearchQuery,
+    order, pack_files, pack_paths, parse_id, time_range, AlbumDetail, DirRule, DownloadOptions,
+    DownloadProgress, DownloadReport, JmClient, JmOption, PackFormat, PhotoDetail, SearchPage,
+    SearchQuery,
 };
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ jmcomic - JMComic 终端工具
   jmcomic <ID>... [选项]              下载本子
   jmcomic photo <章节ID>... [选项]    下载单个章节
   jmcomic search <关键词> [选项]      搜索
+  jmcomic info <ID>                   查看本子详细信息
   jmcomic download <ID>... [选项]     显式下载本子
   jmcomic pack <路径>... --pack <格式> [选项]  打包已有图片
 
@@ -24,11 +26,10 @@ ID 支持:
   500000  JM500000  500000jm  #500000  /album/500000  ?id=500000
 
 选项:
-  -o, --output <DIR>      下载目录（默认 downloads）
+  -o, --output <DIR>      输出根目录（默认当前目录）
   -j, --threads <N>       每章图片并发数，1-64（默认 16）
       --no-decode         不还原打乱图片
       --overwrite         覆盖已有文件
-      --flat              不创建本子目录
       --pack <FORMAT>     下载后打包为 zip 或 pdf（别名 --format）
       --password <PWD>    压缩包/PDF 密码，默认无
       --archive <FILE>    指定 zip/pdf 输出路径
@@ -48,10 +49,11 @@ ID 支持:
 示例:
   jmcomic 500000
   jmcomic JM500000 -o ./downloads -j 8
-  jmcomic 500000jm --flat
+  jmcomic 500000jm
+  jmcomic info 500000
   jmcomic 500000 --pack zip
   jmcomic 500000 --pack pdf --password 1234
-  jmcomic pack ./downloads/500000 --pack zip --archive 500000.zip
+  jmcomic pack ./本子名 --pack zip --archive 500000.zip
   jmcomic photo 500001
   jmcomic search 关键词 --page 2 --order tf --time m
 ";
@@ -61,7 +63,6 @@ struct Options {
     threads: u16,
     no_decode: bool,
     overwrite: bool,
-    flat: bool,
     domains: Vec<String>,
     timeout: u64,
     retries: u16,
@@ -80,11 +81,10 @@ struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            output: PathBuf::from("downloads"),
+            output: PathBuf::from("."),
             threads: 16,
             no_decode: false,
             overwrite: false,
-            flat: false,
             domains: Vec::new(),
             timeout: 30,
             retries: 3,
@@ -106,6 +106,7 @@ impl Default for Options {
 enum Command {
     Download { ids: Vec<String>, chapter: bool },
     Search { keyword: String },
+    Info { id: String },
     Pack { inputs: Vec<PathBuf> },
 }
 
@@ -178,10 +179,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             _ => (arg, None),
         };
         if inline.is_some()
-            && matches!(
-                name,
-                "--no-decode" | "--overwrite" | "--flat" | "--help" | "--version"
-            )
+            && matches!(name, "--no-decode" | "--overwrite" | "--help" | "--version")
         {
             return Err(format!("{name} 不接受参数"));
         }
@@ -201,7 +199,6 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             }
             "--no-decode" => options.no_decode = true,
             "--overwrite" => options.overwrite = true,
-            "--flat" => options.flat = true,
             "--domain" => options.domains.push(value(&mut i, "--domain")?),
             "--timeout" => {
                 options.timeout = parse_number(&value(&mut i, "--timeout")?, "--timeout", 1, 600)?;
@@ -276,6 +273,16 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             }
             Command::Search { keyword }
         }
+        "info" | "i" => {
+            let mut rest = positionals.into_iter().skip(1);
+            let Some(id) = rest.next() else {
+                return Err("info 需要一个本子 ID".to_string());
+            };
+            if rest.next().is_some() {
+                return Err("info 只接受一个 ID".to_string());
+            }
+            Command::Info { id }
+        }
         "pack" => {
             let inputs: Vec<PathBuf> = positionals.into_iter().skip(1).map(PathBuf::from).collect();
             if inputs.is_empty() {
@@ -292,10 +299,10 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     if options.month.is_some() && options.year.is_none() {
         return Err("--month 需要和 --year 一起使用".to_string());
     }
-    if matches!(command, Command::Search { .. })
+    if matches!(command, Command::Search { .. } | Command::Info { .. })
         && (options.pack.is_some() || options.password.is_some() || options.archive.is_some())
     {
-        return Err("search 不支持 --pack / --password / --archive".to_string());
+        return Err("search/info 不支持 --pack / --password / --archive".to_string());
     }
     if matches!(command, Command::Pack { .. }) && options.pack.is_none() {
         return Err("pack 需要指定格式：--pack zip 或 --pack pdf".to_string());
@@ -335,12 +342,15 @@ fn main() -> ExitCode {
     };
 
     // Validate target ids before touching the network, so typos fail fast.
-    if let Command::Download { ids, .. } = &command {
-        for id in ids {
-            if let Err(err) = parse_id(id) {
-                eprintln!("错误: {err}");
-                return ExitCode::from(1);
-            }
+    let target_ids: Vec<&String> = match &command {
+        Command::Download { ids, .. } => ids.iter().collect(),
+        Command::Info { id } => vec![id],
+        _ => Vec::new(),
+    };
+    for id in target_ids {
+        if let Err(err) = parse_id(id) {
+            eprintln!("错误: {err}");
+            return ExitCode::from(1);
         }
     }
 
@@ -370,6 +380,7 @@ fn main() -> ExitCode {
     let result = match command {
         Command::Download { ids, chapter } => run_downloads(&client, &ids, chapter, &options),
         Command::Search { keyword } => run_search(&client, &keyword, &options),
+        Command::Info { id } => run_info(&client, &id),
         Command::Pack { .. } => unreachable!("handled above"),
     };
 
@@ -426,12 +437,14 @@ impl ProgressReporter {
                 println!();
                 self.line_active = false;
             }
-            println!(
-                "    [{}/{}] {}",
-                progress.chapter_index,
-                progress.chapter_total,
-                one_line(&progress.photo_name)
-            );
+            if progress.chapter_total > 1 {
+                println!(
+                    "    [{}/{}] {}",
+                    progress.chapter_index,
+                    progress.chapter_total,
+                    one_line(&progress.photo_name)
+                );
+            }
             self.current = Some(key);
             self.last_quiet_percent = 0;
         }
@@ -514,13 +527,13 @@ fn run_downloads(
     chapter: bool,
     args: &Options,
 ) -> jmcomic::Result<bool> {
-    let rule = if args.flat {
-        DirRule::flat(&args.output)
-    } else {
-        DirRule::new(&args.output)
-    };
-    let options = DownloadOptions::new(&args.output)
-        .dir_rule(rule)
+    let album_options = DownloadOptions::new(&args.output)
+        .dir_rule(DirRule::new(&args.output))
+        .decode(!args.no_decode)
+        .overwrite(args.overwrite)
+        .image_threads(args.threads as usize);
+    let photo_options = DownloadOptions::new(&args.output)
+        .dir_rule(DirRule::flat(&args.output))
         .decode(!args.no_decode)
         .overwrite(args.overwrite)
         .image_threads(args.threads as usize);
@@ -530,15 +543,32 @@ fn run_downloads(
         let kind = if chapter { "章节" } else { "本子" };
         println!("==> 下载{kind} {id}  ->  {}", args.output.display());
         let reporter = Mutex::new(ProgressReporter::new());
-        let progress = |event: &DownloadProgress| {
-            if let Ok(mut reporter) = reporter.lock() {
-                reporter.update(event);
-            }
-        };
         let result = if chapter {
-            client.download_photo_with_progress(id, &options, progress)
+            match client.photo(id) {
+                Ok(photo) => {
+                    print_photo_info(&photo);
+                    let progress = |event: &DownloadProgress| {
+                        if let Ok(mut reporter) = reporter.lock() {
+                            reporter.update(event);
+                        }
+                    };
+                    client.download_photo_detail_with_progress(&photo, &photo_options, progress)
+                }
+                Err(err) => Err(err),
+            }
         } else {
-            client.download_album_with_progress(id, &options, progress)
+            match client.album(id) {
+                Ok(album) => {
+                    print_album_info(&album, Some(12));
+                    let progress = |event: &DownloadProgress| {
+                        if let Ok(mut reporter) = reporter.lock() {
+                            reporter.update(event);
+                        }
+                    };
+                    client.download_album_detail_with_progress(&album, &album_options, progress)
+                }
+                Err(err) => Err(err),
+            }
         };
         if let Ok(mut reporter) = reporter.lock() {
             reporter.finish();
@@ -565,6 +595,110 @@ fn run_downloads(
         }
     }
     Ok(all_ok)
+}
+
+fn run_info(client: &JmClient, id: &str) -> jmcomic::Result<bool> {
+    let album = client.album(id)?;
+    print_album_info(&album, None);
+    Ok(true)
+}
+
+fn print_album_info(album: &AlbumDetail, max_chapters: Option<usize>) {
+    println!("本子: {}", one_line(&album.name));
+    println!(
+        "ID: {} | 系列: {} | 章节: {} | 总页数: {}",
+        album.album_id,
+        if album.series_id.is_empty() {
+            "-"
+        } else {
+            &album.series_id
+        },
+        album.episodes.len(),
+        album.page_count
+    );
+    println!("作者: {}", album.author());
+    println!(
+        "标签: {}",
+        if album.tags.is_empty() {
+            "-".to_string()
+        } else {
+            album.tags.join(", ")
+        }
+    );
+    if !album.works.is_empty() || !album.actors.is_empty() {
+        println!(
+            "作品: {} | 登场人物: {}",
+            if album.works.is_empty() {
+                "-".to_string()
+            } else {
+                album.works.join(", ")
+            },
+            if album.actors.is_empty() {
+                "-".to_string()
+            } else {
+                album.actors.join(", ")
+            }
+        );
+    }
+    println!(
+        "上架: {} | 更新: {} | 点赞: {} | 观看: {} | 评论: {}",
+        dash(&album.pub_date),
+        dash(&album.update_date),
+        dash(&album.likes),
+        dash(&album.views),
+        album.comment_count
+    );
+    if !album.description.is_empty() {
+        println!("简介: {}", one_line(&album.description));
+    }
+
+    let total = album.episodes.len();
+    let limit = max_chapters.unwrap_or(total);
+    if limit > 0 {
+        println!("章节:");
+        for episode in album.episodes.iter().take(limit) {
+            println!(
+                "  {:>3}. [{}] {}",
+                episode.index,
+                episode.photo_id,
+                one_line(&episode.title)
+            );
+        }
+        if limit < total {
+            println!("  ... 其余 {} 章省略", total - limit);
+        }
+    }
+}
+
+fn print_photo_info(photo: &PhotoDetail) {
+    println!("章节: {}", one_line(&photo.name));
+    println!(
+        "ID: {} | 所属本子: {} | 页数: {} | 序号: {} | 作者: {}",
+        photo.photo_id,
+        photo.album_id(),
+        photo.len(),
+        photo.display_index(),
+        photo.author()
+    );
+    if let Some(album) = &photo.from_album {
+        println!("本子: {}", one_line(&album.name));
+    }
+    if !photo.tags.is_empty() {
+        println!("标签: {}", photo.tags.join(", "));
+    }
+    println!(
+        "打乱阈值: {} | 图片域名: {}",
+        photo.scramble_id.as_deref().unwrap_or("-"),
+        photo.image_domain.as_deref().unwrap_or("-")
+    );
+}
+
+fn dash(text: &str) -> &str {
+    if text.is_empty() {
+        "-"
+    } else {
+        text
+    }
 }
 
 fn package_download(report: &DownloadReport, id: &str, args: &Options, format: PackFormat) -> bool {
@@ -718,6 +852,16 @@ mod tests {
     }
 
     #[test]
+    fn default_output_is_the_current_directory() {
+        match parse(&["123"]).unwrap() {
+            Parsed::Run(options, Command::Download { .. }) => {
+                assert_eq!(options.output, PathBuf::from("."));
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+    }
+
+    #[test]
     fn shorthand_accepts_jm_forms_and_global_options() {
         for id in [
             "JM123456",
@@ -776,6 +920,10 @@ mod tests {
             }
             other => panic!("unexpected parse: {other:?}"),
         }
+        match parse(&["info", "JM123"]).unwrap() {
+            Parsed::Run(_, Command::Info { id }) => assert_eq!(id, "JM123"),
+            other => panic!("unexpected parse: {other:?}"),
+        }
     }
 
     #[test]
@@ -787,6 +935,9 @@ mod tests {
         assert!(parse(&["123", "--page", "0"]).is_err());
         assert!(parse(&["123", "--month", "2"]).is_err());
         assert!(parse(&["123", "--unknown"]).is_err());
+        assert!(parse(&["123", "--flat"]).is_err());
+        assert!(parse(&["info"]).is_err());
+        assert!(parse(&["info", "1", "2"]).is_err());
     }
 
     #[test]
@@ -825,6 +976,7 @@ mod tests {
         .is_ok());
         assert!(parse(&["1", "2", "--pack", "zip", "--archive", "a.zip"]).is_err());
         assert!(parse(&["search", "foo", "--pack", "zip"]).is_err());
+        assert!(parse(&["info", "123", "--pack", "zip"]).is_err());
         assert!(parse(&["123", "--password", "pw"]).is_err());
         assert!(parse(&["123", "--archive", "a.zip"]).is_err());
     }

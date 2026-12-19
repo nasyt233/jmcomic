@@ -39,12 +39,15 @@ pub struct DirRule {
 }
 
 impl DirRule {
-    /// `base_dir / album_name / photo_name`.
+    /// `base_dir / album_name`. Images go directly inside the album folder.
+    ///
+    /// Multi-chapter albums get a `001_` style prefix on page file names to
+    /// avoid collisions when chapters share this folder.
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
         Self {
             base_dir: base_dir.into(),
             album_path: "{album_name}".to_string(),
-            photo_path: "{photo_name}".to_string(),
+            photo_path: String::new(),
         }
     }
 
@@ -61,6 +64,8 @@ impl DirRule {
     }
 
     /// Put every chapter directly under `base_dir` (no album directory).
+    ///
+    /// Useful for a single-chapter download: `base_dir / photo_name`.
     pub fn flat(base_dir: impl Into<PathBuf>) -> Self {
         Self {
             base_dir: base_dir.into(),
@@ -104,7 +109,7 @@ pub struct DownloadOptions {
 impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
-            dir_rule: DirRule::new("./downloads"),
+            dir_rule: DirRule::new("."),
             decode: true,
             overwrite: false,
             image_threads: 16,
@@ -113,7 +118,7 @@ impl Default for DownloadOptions {
 }
 
 impl DownloadOptions {
-    /// Create options with the default directory rule `./downloads/{album_name}/{photo_name}`.
+    /// Create options with the default `base_dir/{album_name}` rule.
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
         Self {
             dir_rule: DirRule::new(base_dir),
@@ -225,6 +230,21 @@ impl DownloadProgress {
 
 fn no_progress(_: &DownloadProgress) {}
 
+/// Prefix page file names with the chapter number only when multiple chapters
+/// share the same directory (the new flat album default).
+fn chapter_file_prefix(photo: &PhotoDetail, options: &DownloadOptions) -> String {
+    let multiple_chapters = photo
+        .from_album
+        .as_ref()
+        .map(|album| album.episodes.len() > 1)
+        .unwrap_or(false);
+    if multiple_chapters && options.dir_rule.photo_path.trim().is_empty() {
+        format!("{:03}_", photo.display_index())
+    } else {
+        String::new()
+    }
+}
+
 impl JmClient {
     /// Download every chapter of an album.
     ///
@@ -250,6 +270,28 @@ impl JmClient {
         F: Fn(&DownloadProgress) + Sync,
     {
         let album = self.album(album_id)?;
+        self.download_album_detail_with_progress(&album, options, progress)
+    }
+
+    /// Download chapters of an album that was already fetched.
+    pub fn download_album_detail(
+        &self,
+        album: &AlbumDetail,
+        options: &DownloadOptions,
+    ) -> Result<DownloadReport> {
+        self.download_album_detail_with_progress(album, options, no_progress)
+    }
+
+    /// Like [`JmClient::download_album_detail`], with per-page progress callbacks.
+    pub fn download_album_detail_with_progress<F>(
+        &self,
+        album: &AlbumDetail,
+        options: &DownloadOptions,
+        progress: F,
+    ) -> Result<DownloadReport>
+    where
+        F: Fn(&DownloadProgress) + Sync,
+    {
         let chapter_total = album.episodes.len();
         let mut combined = DownloadReport::default();
         for (index, episode) in album.episodes.iter().enumerate() {
@@ -351,6 +393,7 @@ impl JmClient {
         fs::create_dir_all(&dir)?;
 
         let images = photo.images();
+        let file_prefix = chapter_file_prefix(photo, options);
         let threads = options.image_threads.clamp(1, 64).min(images.len().max(1));
         let next = AtomicUsize::new(0);
         let completed = AtomicUsize::new(0);
@@ -387,7 +430,7 @@ impl JmClient {
                     }
                     let image = &images[i];
                     let outcome = self
-                        .save_image(image, &dir, options.decode, options.overwrite)
+                        .save_image(image, &dir, options.decode, options.overwrite, &file_prefix)
                         .map_err(|e| e.to_string());
                     let (is_ok, downloaded) = match &outcome {
                         Ok((_, bytes)) => (true, *bytes),
@@ -414,12 +457,12 @@ impl JmClient {
                 Some(Ok(path)) => report.files.push(path),
                 Some(Err(error)) => report.failures.push(DownloadFailure {
                     index: image.index,
-                    file_name: image.filename(),
+                    file_name: format!("{file_prefix}{}", image.filename()),
                     error,
                 }),
                 None => report.failures.push(DownloadFailure {
                     index: image.index,
-                    file_name: image.filename(),
+                    file_name: format!("{file_prefix}{}", image.filename()),
                     error: "download worker produced no result".into(),
                 }),
             }
@@ -433,8 +476,9 @@ impl JmClient {
         dir: &Path,
         decode: bool,
         overwrite: bool,
+        file_prefix: &str,
     ) -> Result<(PathBuf, u64)> {
-        let path = dir.join(image.filename());
+        let path = dir.join(format!("{file_prefix}{}", image.filename()));
         if path.exists() && !overwrite {
             return Ok((path, 0));
         }
@@ -697,6 +741,38 @@ mod tests {
             resolved.to_string_lossy().replace('\\', "/"),
             "/tmp/jm-test/album-42/003 Chapter_One"
         );
+    }
+
+    #[test]
+    fn default_rule_puts_images_in_one_album_folder() {
+        let p = photo();
+        let resolved = DirRule::new(".").resolve(None, &p).unwrap();
+        assert_eq!(
+            resolved.to_string_lossy().replace('\\', "/"),
+            "./Chapter_One"
+        );
+        let options = DownloadOptions::default();
+        assert_eq!(options.dir_rule.base_dir, PathBuf::from("."));
+        assert!(options.dir_rule.photo_path.is_empty());
+    }
+
+    #[test]
+    fn flat_multi_chapter_albums_get_a_page_prefix() {
+        let mut p = photo();
+        let episode = |index: u32| crate::entity::Episode {
+            photo_id: "1".into(),
+            index,
+            title: String::new(),
+        };
+        p.from_album = Some(Box::new(AlbumDetail {
+            episodes: vec![episode(1), episode(2)],
+            ..AlbumDetail::default()
+        }));
+        let options = DownloadOptions::default();
+        assert_eq!(chapter_file_prefix(&p, &options), "003_");
+        let nested =
+            DownloadOptions::default().dir_rule(DirRule::new(".").with_photo_path("{photo_name}"));
+        assert_eq!(chapter_file_prefix(&p, &nested), "");
     }
 
     #[test]

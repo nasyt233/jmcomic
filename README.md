@@ -16,7 +16,9 @@ A Rust library and terminal tool for JMComic: search, download, image decoding, 
 
 - 移动端加密 API，自动签名、解密、Cookie 和域名故障切换
 - 搜索、分类、最新更新、热门标签
-- 下载整本或单章，图片多线程并发（默认 16，可用 `-j` 调整）
+- 下载整本或单章，默认直接输出 `<本子名>/图片`，不创建 `downloads` 或章节嵌套目录
+- 下载前显示本子详细信息；`jmcomic info <ID>` 可单独查看
+- 图片多线程并发（默认 16，可用 `-j` 调整）
 - 下载时显示章节进度、速度、ETA 和失败数
 - 还原竖条打乱图片（`scramble_id`，条数计算与 Python 版一致）
 - 记住可用的图床并优先使用，减少超时等待
@@ -68,7 +70,20 @@ jmcomic JM500000 -o ./downloads -j 16
 
 ID 支持纯数字、`JM` 前缀、`jm` 后缀、`#ID`、本子/章节链接，以及文本中的 `JM500000` / `500000jm`。
 
+默认输出：
+
+```text
+./<本子名>/00001.webp
+./<本子名>/00002.webp
+```
+
+多章节本子会把图片放在同一个本子文件夹中，并用 `001_`、`002_` 等章节序号作为文件名前缀，避免重名。`photo` 命令默认输出到 `<章节名>/`。用 `-o` 可以改变输出根目录。
+
 ```bash
+# 查看本子详细信息
+jmcomic info 500000
+jmcomic info 500000jm
+
 # 单章
 jmcomic photo 500001
 
@@ -81,19 +96,18 @@ jmcomic 500000 --pack pdf --password 1234
 jmcomic 500000 --pack zip --archive 500000.zip
 
 # 打包已有图片或目录（递归查找图片）
-jmcomic pack ./downloads/500000 --pack zip
-jmcomic pack ./downloads/500000 --pack pdf --archive 500000.pdf --password 1234
+jmcomic pack "./本子名" --pack zip
+jmcomic pack "./本子名" --pack pdf --archive 500000.pdf --password 1234
 ```
 
 常用选项：
 
 | 选项 | 说明 |
 | --- | --- |
-| `-o, --output <DIR>` | 下载目录，默认 `downloads` |
+| `-o, --output <DIR>` | 输出根目录，默认当前目录 |
 | `-j, --threads <N>` | 每章图片并发数，1-64，默认 16 |
 | `--no-decode` | 不还原图片，保存站点原始打乱图 |
 | `--overwrite` | 覆盖已有图片 |
-| `--flat` | 不创建本子目录 |
 | `--domain <HOST>` | 指定 API 域名，可重复 |
 | `--timeout <SECS>` / `--retries <N>` | 超时与重试次数 |
 | `--proxy <URL>` / `--user-agent <UA>` | 代理与 User-Agent |
@@ -119,13 +133,13 @@ fn main() -> jmcomic::Result<()> {
     }
 
     let album = client.album("500000")?;
-    let report = client.download_album(&album.album_id, &DownloadOptions::new("./downloads"))?;
+    let report = client.download_album_detail(&album, &DownloadOptions::default())?;
     println!("{} 张完成，{} 项失败", report.files.len(), report.failures.len());
     Ok(())
 }
 ```
 
-进度回调可使用 `download_album_with_progress` / `download_photo_with_progress`。
+进度回调可使用 `download_album_detail_with_progress` / `download_photo_detail_with_progress`。
 
 ### 构建与测试
 
@@ -146,7 +160,9 @@ release 启用了 `opt-level = "z"`、LTO、`panic = "abort"` 和 strip。
 
 - Encrypted mobile API with request signing, response decryption, cookies, and host fallback
 - Search, categories, latest updates, and hot tags
-- Album/chapter downloads with parallel image requests (default 16, tunable with `-j`)
+- Album/chapter downloads, by default straight into `<album name>/images` (no `downloads` or nested chapter directories)
+- Shows album details before downloading; `jmcomic info <ID>` prints them on demand
+- Parallel image requests (default 16, tunable with `-j`)
 - Live chapter progress, download speed, ETA, and failure count
 - Strip descrambling using `scramble_id`, matching the Python implementation
 - Remembers and prioritizes a working image host to avoid timeout delays
@@ -197,7 +213,20 @@ jmcomic JM500000 -o ./downloads -j 16
 
 IDs may be plain digits, `JM`-prefixed, `jm`-suffixed, `#ID`, album/chapter URLs, or text containing `JM500000` / `500000jm`.
 
+Default output:
+
+```text
+./<album name>/00001.webp
+./<album name>/00002.webp
+```
+
+Multi-chapter albums share one album folder and prefix page names with `001_`, `002_`, etc. The `photo` command uses `<chapter name>/` by default. Use `-o` to change the output root.
+
 ```bash
+# Show album details
+jmcomic info 500000
+jmcomic info 500000jm
+
 # One chapter
 jmcomic photo 500001
 
@@ -210,19 +239,18 @@ jmcomic 500000 --pack pdf --password 1234
 jmcomic 500000 --pack zip --archive 500000.zip
 
 # Package existing images or a directory (recursive)
-jmcomic pack ./downloads/500000 --pack zip
-jmcomic pack ./downloads/500000 --pack pdf --archive 500000.pdf --password 1234
+jmcomic pack "./本子名" --pack zip
+jmcomic pack "./本子名" --pack pdf --archive 500000.pdf --password 1234
 ```
 
 Key options:
 
 | Option | Description |
 | --- | --- |
-| `-o, --output <DIR>` | Download directory, default `downloads` |
+| `-o, --output <DIR>` | Output root directory, default current directory |
 | `-j, --threads <N>` | Parallel image requests per chapter, 1-64, default 16 |
 | `--no-decode` | Keep the site's original scrambled images |
 | `--overwrite` | Overwrite existing images |
-| `--flat` | Do not create an album directory |
 | `--domain <HOST>` | Override API hosts (repeatable) |
 | `--timeout <SECS>` / `--retries <N>` | Request timeout and retry count |
 | `--proxy <URL>` / `--user-agent <UA>` | Proxy and User-Agent |
@@ -248,13 +276,13 @@ fn main() -> jmcomic::Result<()> {
     }
 
     let album = client.album("500000")?;
-    let report = client.download_album(&album.album_id, &DownloadOptions::new("./downloads"))?;
+    let report = client.download_album_detail(&album, &DownloadOptions::default())?;
     println!("{} files, {} failures", report.files.len(), report.failures.len());
     Ok(())
 }
 ```
 
-Use `download_album_with_progress` / `download_photo_with_progress` for progress callbacks.
+Use `download_album_detail_with_progress` / `download_photo_detail_with_progress` for progress callbacks.
 
 ### Build and test
 

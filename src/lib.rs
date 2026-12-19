@@ -28,8 +28,8 @@
 //!     let album = client.album("500000")?;
 //!     println!("{} ({} chapters)", album.name, album.episodes.len());
 //!
-//!     let options = DownloadOptions::new("./downloads");
-//!     let report = client.download_album(&album.album_id, &options)?;
+//!     let options = DownloadOptions::default();
+//!     let report = client.download_album_detail(&album, &options)?;
 //!     println!("saved {} images, {} failed", report.files.len(), report.failures.len());
 //!     Ok(())
 //! }
