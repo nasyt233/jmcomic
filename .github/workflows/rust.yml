@@ -40,7 +40,8 @@ jobs:
             target_name: termux-arm64
             bin_name: jmcomic
             ext: ''
-            use_zig: true
+            use_zig: false
+            use_android: true
 
           # ---------- Windows ----------
           - os: windows-latest
@@ -120,8 +121,32 @@ jobs:
         if: matrix.use_zig
         run: cargo zigbuild --release --target ${{ matrix.target }}
 
+      - name: Build (Android NDK)
+        if: matrix.use_android
+        shell: bash
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK=$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)
+          fi
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            echo "❌ 未找到 Android NDK"
+            exit 1
+          fi
+          echo "Using NDK: $NDK"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          if [ ! -x "$CC" ]; then
+            CC="$TOOLCHAIN/aarch64-linux-android21-clang"
+          fi
+          echo "Using CC: $CC"
+          export CC_aarch64_linux_android="$CC"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC"
+          cargo build --release --target ${{ matrix.target }}
+
       - name: Build (native)
-        if: '!matrix.use_zig'
+        if: '!matrix.use_zig && !matrix.use_android'
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package binary
