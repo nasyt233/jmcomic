@@ -4,6 +4,8 @@ A Rust library and terminal tool for JMComic: search, download, image decoding, 
 
 [中文](#中文) | [English](#english)
 
+仓库 / Repository: <https://github.com/nasyt233/jmcomic>
+
 ## 中文
 
 `jmcomic` 是一个 Rust 客户端库，同时也是名为 `jmcomic` 的终端下载工具：支持搜索、下载本子/章节、还原图片，并把图片打包成 ZIP 或 PDF。
@@ -25,6 +27,12 @@ A Rust library and terminal tool for JMComic: search, download, image decoding, 
 ```bash
 cd /root/workspace/jmcomic
 cargo install --path .
+```
+
+或从 GitHub 安装 / or from GitHub:
+
+```bash
+cargo install --git https://github.com/nasyt233/jmcomic
 ```
 
 本机已链接到 `/usr/local/bin/jmcomic`，可直接运行 `jmcomic`。
@@ -132,6 +140,12 @@ release 启用了 `opt-level = "z"`、LTO、`panic = "abort"` 和 strip。
 ```bash
 cd /root/workspace/jmcomic
 cargo install --path .
+```
+
+Or from GitHub:
+
+```bash
+cargo install --git https://github.com/nasyt233/jmcomic
 ```
 
 On this machine the binary is linked at `/usr/local/bin/jmcomic`.

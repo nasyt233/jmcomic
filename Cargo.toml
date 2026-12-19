@@ -6,6 +6,7 @@ description = "A small Rust library and terminal tool for JMComic search and dow
 license = "MIT"
 readme = "README.md"
 documentation = "https://docs.rs/jmcomic"
+repository = "https://github.com/nasyt233/jmcomic"
 keywords = ["jmcomic", "comic", "downloader", "cli"]
 categories = ["api-bindings", "command-line-utilities"]
 
