@@ -1,0 +1,223 @@
+# jmcomic
+
+A Rust library and terminal tool for JMComic: search, download, image decoding, and ZIP/PDF packaging.
+
+[中文](#中文) | [English](#english)
+
+## 中文
+
+`jmcomic` 是一个 Rust 客户端库，同时也是名为 `jmcomic` 的终端下载工具：支持搜索、下载本子/章节、还原图片，并把图片打包成 ZIP 或 PDF。
+
+> 仅用于学习网络协议、个人备份和编程练习；请遵守当地法律法规及网站条款。
+
+### 功能
+
+- 移动端加密 API，自动签名、解密、Cookie 和域名故障切换
+- 搜索、分类、最新更新、热门标签
+- 下载整本或单章，图片多线程并发（默认 8，可用 `-j` 调整）
+- 下载时显示章节进度、速度、ETA 和失败数
+- 还原竖条打乱图片（`scramble_id`，条数计算与 Python 版一致）
+- 记住可用的图床并优先使用，减少超时等待
+- 打包为 ZIP / PDF，可选密码（默认无密码）
+
+### 安装
+
+```bash
+cd /root/workspace/jmcomic
+cargo install --path .
+```
+
+本机已链接到 `/usr/local/bin/jmcomic`，可直接运行 `jmcomic`。
+
+### 命令行
+
+直接跟本子 ID 即下载整本：
+
+```bash
+jmcomic 500000
+jmcomic JM500000
+jmcomic 500000jm
+jmcomic "https://18comic.vip/album/500000"
+jmcomic JM500000 -o ./downloads -j 16
+```
+
+ID 支持纯数字、`JM` 前缀、`jm` 后缀、`#ID`、本子/章节链接，以及文本中的 `JM500000` / `500000jm`。
+
+```bash
+# 单章
+jmcomic photo 500001
+
+# 搜索
+jmcomic search 关键词 --page 2 --order tf --time m
+
+# 下载后打包；--format 是 --pack 的别名
+jmcomic 500000 --pack zip
+jmcomic 500000 --pack pdf --password 1234
+jmcomic 500000 --pack zip --archive 500000.zip
+
+# 打包已有图片或目录（递归查找图片）
+jmcomic pack ./downloads/500000 --pack zip
+jmcomic pack ./downloads/500000 --pack pdf --archive 500000.pdf --password 1234
+```
+
+常用选项：
+
+| 选项 | 说明 |
+| --- | --- |
+| `-o, --output <DIR>` | 下载目录，默认 `downloads` |
+| `-j, --threads <N>` | 每章图片并发数，1-64，默认 8 |
+| `--no-decode` | 不还原图片，保存站点原始打乱图 |
+| `--overwrite` | 覆盖已有图片 |
+| `--flat` | 不创建本子目录 |
+| `--domain <HOST>` | 指定 API 域名，可重复 |
+| `--timeout <SECS>` / `--retries <N>` | 超时与重试次数 |
+| `--proxy <URL>` / `--user-agent <UA>` | 代理与 User-Agent |
+| `--pack <zip\|pdf>` | 打包格式 |
+| `--password <PWD>` | 打包密码，默认无 |
+| `--archive <FILE>` | 归档输出文件 |
+
+搜索选项：`--page`、`--order`、`--time`、`--year`、`--month`。
+
+打包默认位置：下载时 `<output>/<ID>.zip|pdf`；`pack` 命令默认输出到当前目录。ZIP 密码使用 AES-256，PDF 密码使用 AES-128。
+
+### 库用法
+
+```rust
+use jmcomic::{DownloadOptions, JmClient, SearchQuery};
+
+fn main() -> jmcomic::Result<()> {
+    let client = JmClient::api()?;
+
+    let page = client.search_with(&SearchQuery::new("关键词").page(1))?;
+    for item in page.iter() {
+        println!("{} {}", item.id, item.name);
+    }
+
+    let album = client.album("500000")?;
+    let report = client.download_album(&album.album_id, &DownloadOptions::new("./downloads"))?;
+    println!("{} 张完成，{} 项失败", report.files.len(), report.failures.len());
+    Ok(())
+}
+```
+
+进度回调可使用 `download_album_with_progress` / `download_photo_with_progress`。
+
+### 构建与测试
+
+```bash
+cargo test
+cargo build --release
+```
+
+release 启用了 `opt-level = "z"`、LTO、`panic = "abort"` 和 strip。
+
+## English
+
+`jmcomic` is a Rust client library and a terminal download tool named `jmcomic`. It searches JMComic, downloads albums/chapters, restores scrambled images, and packs images into ZIP or PDF files.
+
+> For protocol study, personal backup, and programming practice only. Follow your local laws and the site's terms.
+
+### Features
+
+- Encrypted mobile API with request signing, response decryption, cookies, and host fallback
+- Search, categories, latest updates, and hot tags
+- Album/chapter downloads with parallel image requests (default 8, tunable with `-j`)
+- Live chapter progress, download speed, ETA, and failure count
+- Strip descrambling using `scramble_id`, matching the Python implementation
+- Remembers and prioritizes a working image host to avoid timeout delays
+- ZIP/PDF packaging with an optional password (no password by default)
+
+### Install
+
+```bash
+cd /root/workspace/jmcomic
+cargo install --path .
+```
+
+On this machine the binary is linked at `/usr/local/bin/jmcomic`.
+
+### CLI
+
+A bare album ID downloads the whole album:
+
+```bash
+jmcomic 500000
+jmcomic JM500000
+jmcomic 500000jm
+jmcomic "https://18comic.vip/album/500000"
+jmcomic JM500000 -o ./downloads -j 16
+```
+
+IDs may be plain digits, `JM`-prefixed, `jm`-suffixed, `#ID`, album/chapter URLs, or text containing `JM500000` / `500000jm`.
+
+```bash
+# One chapter
+jmcomic photo 500001
+
+# Search
+jmcomic search keyword --page 2 --order tf --time m
+
+# Package after download; --format is an alias of --pack
+jmcomic 500000 --pack zip
+jmcomic 500000 --pack pdf --password 1234
+jmcomic 500000 --pack zip --archive 500000.zip
+
+# Package existing images or a directory (recursive)
+jmcomic pack ./downloads/500000 --pack zip
+jmcomic pack ./downloads/500000 --pack pdf --archive 500000.pdf --password 1234
+```
+
+Key options:
+
+| Option | Description |
+| --- | --- |
+| `-o, --output <DIR>` | Download directory, default `downloads` |
+| `-j, --threads <N>` | Parallel image requests per chapter, 1-64, default 8 |
+| `--no-decode` | Keep the site's original scrambled images |
+| `--overwrite` | Overwrite existing images |
+| `--flat` | Do not create an album directory |
+| `--domain <HOST>` | Override API hosts (repeatable) |
+| `--timeout <SECS>` / `--retries <N>` | Request timeout and retry count |
+| `--proxy <URL>` / `--user-agent <UA>` | Proxy and User-Agent |
+| `--pack <zip\|pdf>` | Archive format |
+| `--password <PWD>` | Archive password, default none |
+| `--archive <FILE>` | Archive output path |
+
+Search options: `--page`, `--order`, `--time`, `--year`, `--month`.
+
+Default archive paths: `<output>/<ID>.zip|pdf` for downloads, current directory for `pack`. ZIP uses AES-256 passwords; PDF uses AES-128.
+
+### Library
+
+```rust
+use jmcomic::{DownloadOptions, JmClient, SearchQuery};
+
+fn main() -> jmcomic::Result<()> {
+    let client = JmClient::api()?;
+
+    let page = client.search_with(&SearchQuery::new("keyword").page(1))?;
+    for item in page.iter() {
+        println!("{} {}", item.id, item.name);
+    }
+
+    let album = client.album("500000")?;
+    let report = client.download_album(&album.album_id, &DownloadOptions::new("./downloads"))?;
+    println!("{} files, {} failures", report.files.len(), report.failures.len());
+    Ok(())
+}
+```
+
+Use `download_album_with_progress` / `download_photo_with_progress` for progress callbacks.
+
+### Build and test
+
+```bash
+cargo test
+cargo build --release
+```
+
+The release profile uses `opt-level = "z"`, LTO, `panic = "abort"`, and strip.
+
+## 参考 / Reference
+
+- Python 版 / Python version: <https://github.com/hect0x7/JMComic-Crawler-Python>
