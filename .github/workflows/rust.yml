@@ -34,6 +34,14 @@ jobs:
             ext: ''
             use_zig: true
 
+          # ---------- Termux / Android ----------
+          - os: ubuntu-22.04
+            target: aarch64-linux-android
+            target_name: termux-arm64
+            bin_name: jmcomic
+            ext: ''
+            use_zig: true
+
           # ---------- Windows ----------
           - os: windows-latest
             target: x86_64-pc-windows-msvc

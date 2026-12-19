@@ -51,6 +51,9 @@ cargo install --git https://github.com/nasyt233/jmcomic
 
 本机已链接到 `/usr/local/bin/jmcomic`，可直接运行 `jmcomic`。
 
+Termux 原生环境请使用 Release 中的 `termux-arm64` 资产；`linux-arm64` 是静态 musl 版本，给 proot/Linux 使用，Termux 中可能无法解析域名。
+
+
 ### 命令行
 
 直接跟本子 ID 即下载整本：
@@ -177,6 +180,8 @@ cargo install --git https://github.com/nasyt233/jmcomic
 ```
 
 On this machine the binary is linked at `/usr/local/bin/jmcomic`.
+
+On native Termux, use the `termux-arm64` release asset. `linux-arm64` is a static musl build for proot/Linux and may fail to resolve DNS inside Termux.
 
 ### CLI
 

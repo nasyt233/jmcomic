@@ -358,6 +358,11 @@ fn main() -> ExitCode {
         Ok(client) => client,
         Err(err) => {
             eprintln!("创建客户端失败: {err}");
+            if err.to_string().to_ascii_lowercase().contains("dns") {
+                eprintln!(
+                    "提示: Termux 原生环境请使用 Release 中的 termux-arm64 版本；linux-arm64 是给 proot/Linux 用的，可能无法在 Termux 中解析域名。"
+                );
+            }
             return ExitCode::from(1);
         }
     };
