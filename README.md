@@ -24,12 +24,26 @@ A Rust library and terminal tool for JMComic: search, download, image decoding, 
 
 ### 安装
 
+一键安装脚本（自动检测平台，从 GitHub / GitCode 下载最新发布版）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nasyt233/jmcomic/main/install.sh | sh
+```
+
+已发布到 crates.io，可以这样安装：
+
+```bash
+cargo install jmcomic
+```
+
+从源码安装：
+
 ```bash
 cd /root/workspace/jmcomic
 cargo install --path .
 ```
 
-或从 GitHub 安装 / or from GitHub:
+或从 GitHub 安装：
 
 ```bash
 cargo install --git https://github.com/nasyt233/jmcomic
@@ -136,6 +150,20 @@ release 启用了 `opt-level = "z"`、LTO、`panic = "abort"` 和 strip。
 - ZIP/PDF packaging with an optional password (no password by default)
 
 ### Install
+
+One-line install script (auto-detects platform, downloads latest release from GitHub / GitCode):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nasyt233/jmcomic/main/install.sh | sh
+```
+
+Published on crates.io:
+
+```bash
+cargo install jmcomic
+```
+
+From source:
 
 ```bash
 cd /root/workspace/jmcomic
