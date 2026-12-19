@@ -40,7 +40,8 @@ detect_platform() {
         *) err "不支持的架构: $ARCH_RAW"; exit 1 ;;
     esac
     if [ -n "$PREFIX" ] && [ -d "$PREFIX" ]; then
-        OS=linux
+        # Native Termux uses a bionic/Android build so system DNS works.
+        OS=termux
         ARCH=arm64
     fi
     [ "$OS" = "win" ] && EXT=".exe" || EXT=""
