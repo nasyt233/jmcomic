@@ -25,7 +25,7 @@ ID 支持:
 
 选项:
   -o, --output <DIR>      下载目录（默认 downloads）
-  -j, --threads <N>       每章图片并发数，1-64（默认 8）
+  -j, --threads <N>       每章图片并发数，1-64（默认 16）
       --no-decode         不还原打乱图片
       --overwrite         覆盖已有文件
       --flat              不创建本子目录
@@ -81,7 +81,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             output: PathBuf::from("downloads"),
-            threads: 8,
+            threads: 16,
             no_decode: false,
             overwrite: false,
             flat: false,

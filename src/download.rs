@@ -97,7 +97,7 @@ pub struct DownloadOptions {
     pub decode: bool,
     /// Overwrite files that already exist. Defaults to `false` (skip existing).
     pub overwrite: bool,
-    /// Number of parallel image downloads per chapter (1-64). Defaults to 8.
+    /// Number of parallel image downloads per chapter (1-64). Defaults to 16.
     pub image_threads: usize,
 }
 
@@ -107,7 +107,7 @@ impl Default for DownloadOptions {
             dir_rule: DirRule::new("./downloads"),
             decode: true,
             overwrite: false,
-            image_threads: 8,
+            image_threads: 16,
         }
     }
 }

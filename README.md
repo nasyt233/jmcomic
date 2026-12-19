@@ -16,7 +16,7 @@ A Rust library and terminal tool for JMComic: search, download, image decoding, 
 
 - 移动端加密 API，自动签名、解密、Cookie 和域名故障切换
 - 搜索、分类、最新更新、热门标签
-- 下载整本或单章，图片多线程并发（默认 8，可用 `-j` 调整）
+- 下载整本或单章，图片多线程并发（默认 16，可用 `-j` 调整）
 - 下载时显示章节进度、速度、ETA 和失败数
 - 还原竖条打乱图片（`scramble_id`，条数计算与 Python 版一致）
 - 记住可用的图床并优先使用，减少超时等待
@@ -73,7 +73,7 @@ jmcomic pack ./downloads/500000 --pack pdf --archive 500000.pdf --password 1234
 | 选项 | 说明 |
 | --- | --- |
 | `-o, --output <DIR>` | 下载目录，默认 `downloads` |
-| `-j, --threads <N>` | 每章图片并发数，1-64，默认 8 |
+| `-j, --threads <N>` | 每章图片并发数，1-64，默认 16 |
 | `--no-decode` | 不还原图片，保存站点原始打乱图 |
 | `--overwrite` | 覆盖已有图片 |
 | `--flat` | 不创建本子目录 |
@@ -129,7 +129,7 @@ release 启用了 `opt-level = "z"`、LTO、`panic = "abort"` 和 strip。
 
 - Encrypted mobile API with request signing, response decryption, cookies, and host fallback
 - Search, categories, latest updates, and hot tags
-- Album/chapter downloads with parallel image requests (default 8, tunable with `-j`)
+- Album/chapter downloads with parallel image requests (default 16, tunable with `-j`)
 - Live chapter progress, download speed, ETA, and failure count
 - Strip descrambling using `scramble_id`, matching the Python implementation
 - Remembers and prioritizes a working image host to avoid timeout delays
@@ -186,7 +186,7 @@ Key options:
 | Option | Description |
 | --- | --- |
 | `-o, --output <DIR>` | Download directory, default `downloads` |
-| `-j, --threads <N>` | Parallel image requests per chapter, 1-64, default 8 |
+| `-j, --threads <N>` | Parallel image requests per chapter, 1-64, default 16 |
 | `--no-decode` | Keep the site's original scrambled images |
 | `--overwrite` | Overwrite existing images |
 | `--flat` | Do not create an album directory |
