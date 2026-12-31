@@ -4,7 +4,7 @@ A Rust library and terminal tool for JMComic: search, download, image decoding, 
 
 [中文](#中文) | [English](#english)
 
-仓库 / Repository: <https://gitcode.com/nasyt233/jmcomic> | <https://github.com/nasyt233/jmcomic>
+仓库 / Repository: <https://github.com/nasyt233/jmcomic>
 
 ## 中文
 
@@ -32,16 +32,16 @@ A Rust library and terminal tool for JMComic: search, download, image decoding, 
 
 ### 安装
 
-一键安装脚本（自动检测平台，默认从 GitCode 下载最新发布版，失败时回退 GitHub）：
-
-```bash
-curl -fsSL https://raw.gitcode.com/nasyt233/jmcomic/raw/main/install.sh | sh
-```
-
-GitCode 访问失败时使用 GitHub 脚本：
+一键安装脚本（自动检测平台，从 GitHub 下载最新发布版；GitHub 超时或失败时尝试 GitHub 镜像）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nasyt233/jmcomic/main/install.sh | sh
+```
+
+若 GitHub 原始脚本地址无法访问，可用 GitHub 镜像读取同一脚本：
+
+```bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/nasyt233/jmcomic/main/install.sh | sh
 ```
 
 已发布到 crates.io，可以这样安装：
@@ -57,10 +57,10 @@ cd /root/workspace/jmcomic
 cargo install --path .
 ```
 
-或从 GitCode 安装：
+或从 GitHub 安装：
 
 ```bash
-cargo install --git https://gitcode.com/nasyt233/jmcomic
+cargo install --git https://github.com/nasyt233/jmcomic
 ```
 
 本机已链接到 `/usr/local/bin/jmcomic`，可直接运行 `jmcomic`。
@@ -228,16 +228,16 @@ release 启用了 `opt-level = "z"`、LTO、`panic = "abort"` 和 strip。
 
 ### Install
 
-One-line install script (auto-detects platform; downloads from GitCode first, then falls back to GitHub):
-
-```bash
-curl -fsSL https://raw.gitcode.com/nasyt233/jmcomic/raw/main/install.sh | sh
-```
-
-If GitCode is unreachable:
+One-line install script (auto-detects platform; downloads from GitHub first, then tries GitHub mirrors if it times out or fails):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nasyt233/jmcomic/main/install.sh | sh
+```
+
+If the raw GitHub script URL is unreachable, fetch the same script through a GitHub mirror:
+
+```bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/nasyt233/jmcomic/main/install.sh | sh
 ```
 
 Published on crates.io:
@@ -253,10 +253,10 @@ cd /root/workspace/jmcomic
 cargo install --path .
 ```
 
-Or from GitCode:
+Or from GitHub:
 
 ```bash
-cargo install --git https://gitcode.com/nasyt233/jmcomic
+cargo install --git https://github.com/nasyt233/jmcomic
 ```
 
 On this machine the binary is linked at `/usr/local/bin/jmcomic`.
