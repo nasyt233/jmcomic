@@ -4,6 +4,7 @@ use std::time::Duration;
 
 /// Mobile API host candidates. Hosts are tried by lowest failure count.
 pub const API_DOMAINS: &[&str] = &[
+    "https://www.cdnbtd.net",
     "https://www.cdnutc.club",
     "https://www.cdnutc.cc",
     "https://www.cdngwc.net",
@@ -40,6 +41,65 @@ pub mod time_range {
     pub const WEEK: &str = "w";
     pub const MONTH: &str = "m";
     pub const ALL: &str = "a";
+}
+
+/// Time window used by the popularity rankings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RankPeriod {
+    /// Daily hot ranking (`mv_t`).
+    #[default]
+    Day,
+    /// Weekly hot ranking (`mv_w`).
+    Week,
+    /// Monthly hot ranking (`mv_m`).
+    Month,
+    /// All-time hot ranking (`mv`).
+    All,
+}
+
+impl RankPeriod {
+    /// API value for the `t` parameter.
+    pub fn time_range(self) -> &'static str {
+        match self {
+            Self::Day => time_range::TODAY,
+            Self::Week => time_range::WEEK,
+            Self::Month => time_range::MONTH,
+            Self::All => time_range::ALL,
+        }
+    }
+
+    /// Human-readable Chinese label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Day => "日热门",
+            Self::Week => "周热门",
+            Self::Month => "月热门",
+            Self::All => "总热门",
+        }
+    }
+
+    /// API sort code used by searches and rankings.
+    pub fn order_by(self) -> &'static str {
+        match self {
+            Self::Day => "mv_t",
+            Self::Week => "mv_w",
+            Self::Month => "mv_m",
+            Self::All => order::VIEWS,
+        }
+    }
+
+    /// Parse `day` / `week` / `month` / `all` (also accepts Chinese labels and single letters).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "day" | "d" | "today" | "daily" | "t" | "日" | "日热门" | "日榜" => {
+                Some(Self::Day)
+            }
+            "week" | "w" | "weekly" | "周" | "周热门" | "周榜" => Some(Self::Week),
+            "month" | "m" | "monthly" | "月" | "月热门" | "月榜" => Some(Self::Month),
+            "all" | "a" | "total" | "overall" | "总" | "总热门" | "总榜" => Some(Self::All),
+            _ => None,
+        }
+    }
 }
 
 /// Category identifiers for category browsing (`"0"` means all).
@@ -90,7 +150,9 @@ impl JmOption {
         Self {
             domains: API_DOMAINS.iter().map(|s| s.to_string()).collect(),
             image_domains: IMAGE_DOMAINS.iter().map(|s| s.to_string()).collect(),
-            retry_times: 3,
+            // Enough attempts to try every API host at least once and retry
+            // after a short network drop.
+            retry_times: 6,
             timeout: Duration::from_secs(30),
             proxy: None,
             user_agent: None,
@@ -155,5 +217,25 @@ pub(crate) fn normalize_base(input: &str) -> String {
         trimmed.to_string()
     } else {
         format!("https://{trimmed}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rank_periods_map_to_api_codes_and_labels() {
+        assert_eq!(RankPeriod::parse("day"), Some(RankPeriod::Day));
+        assert_eq!(RankPeriod::parse("周"), Some(RankPeriod::Week));
+        assert_eq!(RankPeriod::parse("MONTHLY"), Some(RankPeriod::Month));
+        assert_eq!(RankPeriod::parse("all"), Some(RankPeriod::All));
+        assert_eq!(RankPeriod::parse("year"), None);
+        assert_eq!(RankPeriod::Day.order_by(), "mv_t");
+        assert_eq!(RankPeriod::Week.order_by(), "mv_w");
+        assert_eq!(RankPeriod::Month.order_by(), "mv_m");
+        assert_eq!(RankPeriod::All.order_by(), "mv");
+        assert_eq!(RankPeriod::Week.time_range(), "w");
+        assert_eq!(RankPeriod::Month.label(), "月热门");
     }
 }

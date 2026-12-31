@@ -165,6 +165,8 @@ pub struct DownloadFailure {
 pub struct DownloadReport {
     /// Files that were written (or already existed when `overwrite == false`).
     pub files: Vec<PathBuf>,
+    /// Files that already existed and were skipped.
+    pub skipped: usize,
     /// Images that failed; other images are still downloaded.
     pub failures: Vec<DownloadFailure>,
 }
@@ -295,7 +297,7 @@ impl JmClient {
         let chapter_total = album.episodes.len();
         let mut combined = DownloadReport::default();
         for (index, episode) in album.episodes.iter().enumerate() {
-            let mut photo = match self.photo_with_options(&episode.photo_id, false, true) {
+            let mut photo = match self.photo_with_options(&episode.photo_id, false, false) {
                 Ok(photo) => photo,
                 Err(err) => {
                     combined.failures.push(DownloadFailure {
@@ -320,6 +322,7 @@ impl JmClient {
                 &progress,
             )?;
             combined.files.extend(report.files);
+            combined.skipped += report.skipped;
             combined.failures.extend(report.failures);
         }
         Ok(combined)
@@ -344,7 +347,7 @@ impl JmClient {
     where
         F: Fn(&DownloadProgress) + Sync,
     {
-        let photo = self.photo(photo_id)?;
+        let photo = self.photo_with_options(photo_id, true, false)?;
         self.download_photo_detail_progress(&photo, options, 1, 1, &progress)
     }
 
@@ -381,6 +384,7 @@ impl JmClient {
     where
         F: Fn(&DownloadProgress) + Sync,
     {
+        let mut photo = photo.clone();
         if photo.pages.is_empty() {
             return Err(Error::InvalidInput(format!(
                 "chapter {} has no pages",
@@ -389,18 +393,45 @@ impl JmClient {
         }
         let dir = options
             .dir_rule
-            .resolve(photo.from_album.as_deref(), photo)?;
+            .resolve(photo.from_album.as_deref(), &photo)?;
+        let file_prefix = chapter_file_prefix(&photo, options);
+
+        // Fast path: every page is already on disk. This avoids fetching the
+        // scramble id and skips the whole chapter even on a fresh process.
+        if !options.overwrite {
+            let existing: Vec<PathBuf> = photo
+                .pages
+                .iter()
+                .map(|name| dir.join(format!("{file_prefix}{name}")))
+                .collect();
+            if existing.iter().all(|path| path.is_file()) {
+                let report = DownloadReport {
+                    files: existing,
+                    skipped: photo.pages.len(),
+                    ..DownloadReport::default()
+                };
+                return Ok(report);
+            }
+        }
+
+        if photo.scramble_id.is_none() {
+            photo.scramble_id = Some(self.fetch_scramble_id(&photo.photo_id)?);
+        }
+        if photo.image_domain.is_none() {
+            photo.image_domain = Some(self.current_image_host());
+        }
         fs::create_dir_all(&dir)?;
 
         let images = photo.images();
-        let file_prefix = chapter_file_prefix(photo, options);
         let threads = options.image_threads.clamp(1, 64).min(images.len().max(1));
         let next = AtomicUsize::new(0);
         let completed = AtomicUsize::new(0);
         let failed = AtomicUsize::new(0);
+        let skipped = AtomicUsize::new(0);
         let byte_count = AtomicU64::new(0);
         let progress_lock = Mutex::new(());
-        let results: Mutex<Vec<Option<std::result::Result<PathBuf, String>>>> =
+        type PageResult = std::result::Result<(PathBuf, bool), String>;
+        let results: Mutex<Vec<Option<PageResult>>> =
             Mutex::new((0..images.len()).map(|_| None).collect());
         let started = Instant::now();
 
@@ -432,12 +463,15 @@ impl JmClient {
                     let outcome = self
                         .save_image(image, &dir, options.decode, options.overwrite, &file_prefix)
                         .map_err(|e| e.to_string());
-                    let (is_ok, downloaded) = match &outcome {
-                        Ok((_, bytes)) => (true, *bytes),
-                        Err(_) => (false, 0),
+                    let (is_ok, downloaded, was_skipped) = match &outcome {
+                        Ok((_, bytes, skipped)) => (true, *bytes, *skipped),
+                        Err(_) => (false, 0, false),
                     };
                     if is_ok {
                         byte_count.fetch_add(downloaded, Ordering::SeqCst);
+                        if was_skipped {
+                            skipped.fetch_add(1, Ordering::SeqCst);
+                        }
                     } else {
                         failed.fetch_add(1, Ordering::SeqCst);
                     }
@@ -445,16 +479,20 @@ impl JmClient {
                     let snapshot_bytes = byte_count.load(Ordering::SeqCst);
                     let snapshot_failed = failed.load(Ordering::SeqCst);
                     emit(done, snapshot_failed, snapshot_bytes);
-                    results.lock().unwrap()[i] = Some(outcome.map(|(path, _)| path));
+                    results.lock().unwrap()[i] =
+                        Some(outcome.map(|(path, _, skipped)| (path, skipped)));
                 });
             }
         });
 
-        let mut report = DownloadReport::default();
+        let mut report = DownloadReport {
+            skipped: skipped.load(Ordering::SeqCst),
+            ..DownloadReport::default()
+        };
         for (i, outcome) in results.into_inner().unwrap().into_iter().enumerate() {
             let image = &images[i];
             match outcome {
-                Some(Ok(path)) => report.files.push(path),
+                Some(Ok((path, _))) => report.files.push(path),
                 Some(Err(error)) => report.failures.push(DownloadFailure {
                     index: image.index,
                     file_name: format!("{file_prefix}{}", image.filename()),
@@ -477,10 +515,10 @@ impl JmClient {
         decode: bool,
         overwrite: bool,
         file_prefix: &str,
-    ) -> Result<(PathBuf, u64)> {
+    ) -> Result<(PathBuf, u64, bool)> {
         let path = dir.join(format!("{file_prefix}{}", image.filename()));
         if path.exists() && !overwrite {
-            return Ok((path, 0));
+            return Ok((path, 0, true));
         }
 
         let bytes = self.get_image(&image.download_url())?;
@@ -510,14 +548,17 @@ impl JmClient {
         if result.is_err() {
             let _ = fs::remove_file(&tmp_path);
         }
-        result.map(|_| (path, downloaded))
+        result.map(|_| (path, downloaded, false))
     }
 }
 
 fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = fs::File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()?;
+    // Flush the userspace buffer but do not fsync every image: on Android
+    // storage a per-file fsync can dominate the whole download time, and the
+    // final rename below already provides atomic file creation.
+    file.flush()?;
     Ok(())
 }
 
@@ -856,5 +897,45 @@ mod tests {
         let output = unscramble_strips(&DynamicImage::ImageRgb8(input), 3).unwrap();
         let rows: Vec<u8> = (0..7).map(|y| output.get_pixel(0, y)[0]).collect();
         assert_eq!(rows, vec![4, 5, 6, 2, 3, 0, 1]);
+    }
+
+    #[test]
+    fn complete_chapter_is_skipped_without_network_or_scramble() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-resume-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let album_dir = root.join("Book");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        std::fs::write(album_dir.join("00001.jpg"), b"1").unwrap();
+        std::fs::write(album_dir.join("00002.jpg"), b"2").unwrap();
+
+        let client = JmClient::new(
+            crate::config::JmOption::api()
+                .with_domains(["http://127.0.0.1:1"])
+                .with_timeout(Duration::from_millis(30)),
+        )
+        .unwrap();
+        let photo = PhotoDetail {
+            photo_id: "77".into(),
+            name: "Book".into(),
+            series_id: "0".into(),
+            sort: 1,
+            pages: vec!["00001.jpg".into(), "00002.jpg".into()],
+            scramble_id: None,
+            image_domain: None,
+            ..PhotoDetail::default()
+        };
+        let report = client
+            .download_photo_detail(&photo, &DownloadOptions::new(&root))
+            .unwrap();
+        assert_eq!(report.files.len(), 2);
+        assert_eq!(report.skipped, 2);
+        assert!(report.failures.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

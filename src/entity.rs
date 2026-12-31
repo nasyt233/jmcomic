@@ -1,9 +1,10 @@
 //! Data models returned by the client.
 
 use crate::crypto::scramble_num;
+use serde::Serialize;
 
 /// One chapter inside an album.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Episode {
     /// Chapter ("photo") id.
     pub photo_id: String,
@@ -14,7 +15,7 @@ pub struct Episode {
 }
 
 /// A related album shown in the "related comics" block.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct RelatedAlbum {
     pub album_id: String,
     pub name: String,
@@ -23,7 +24,7 @@ pub struct RelatedAlbum {
 }
 
 /// Album (series/book) detail.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct AlbumDetail {
     /// Album id.
     pub album_id: String,
@@ -104,7 +105,7 @@ impl AlbumDetail {
 }
 
 /// Chapter ("photo") detail, including the page filename list.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct PhotoDetail {
     /// Chapter/photo id.
     pub photo_id: String,
@@ -209,7 +210,7 @@ impl PhotoDetail {
 }
 
 /// One downloadable page.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct ImageDetail {
     /// Photo/chapter id (also the `aid` used by the scramble algorithm).
     pub aid: String,
@@ -289,7 +290,7 @@ fn split_suffix(name: &str) -> (String, String) {
 }
 
 /// One search/category/latest result card.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct SearchItem {
     pub id: String,
     pub name: String,
@@ -311,7 +312,7 @@ pub struct SearchItem {
 }
 
 /// A page of search/category/latest results.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct SearchPage {
     pub items: Vec<SearchItem>,
     /// Total number of matching albums reported by the site.

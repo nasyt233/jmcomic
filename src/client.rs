@@ -1,6 +1,8 @@
 //! The main client: encrypted mobile API, search and image downloads.
 
-use crate::config::{normalize_base, time_range, JmOption, API_DOMAINS, IMAGE_DOMAINS};
+use crate::config::{
+    category, normalize_base, order, time_range, JmOption, RankPeriod, API_DOMAINS, IMAGE_DOMAINS,
+};
 use crate::crypto::{
     decrypt_api_json, token_and_tokenparam, APP_TOKEN_SECRET, APP_TOKEN_SECRET_2, APP_VERSION,
 };
@@ -11,8 +13,9 @@ use crate::query::SearchQuery;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const APP_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 9; V1938CT Build/PQ3A.190705.11211812; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36";
 
@@ -26,6 +29,8 @@ struct Inner {
     failures: Mutex<HashMap<String, usize>>,
     image_failures: Mutex<HashMap<String, usize>>,
     cookies: Mutex<BTreeMap<String, String>>,
+    initialized: AtomicBool,
+    init_attempt: Mutex<Option<Instant>>,
 }
 
 /// A JMComic client (cheap to clone, safe to share between threads).
@@ -83,9 +88,24 @@ fn extract_scramble_id(html: &str) -> Option<String> {
     }
 }
 
+fn random_below(limit: usize) -> usize {
+    if limit <= 1 {
+        return 0;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    (nanos % limit as u128) as usize
+}
+
 impl JmClient {
-    /// Create a client. This performs one `/setting` request to obtain the
-    /// session cookie and the current image host.
+    /// Create a client.
+    ///
+    /// No network request is made here. The first API call lazily performs
+    /// `/setting` to obtain the session cookie and current image host. If that
+    /// request fails because the network is temporarily unavailable, the
+    /// client remains usable and retries later instead of failing at startup.
     pub fn new(mut option: JmOption) -> Result<Self> {
         let mut domains = normalize_list(&option.domains);
         if domains.is_empty() {
@@ -118,9 +138,10 @@ impl JmClient {
                 failures: Mutex::new(HashMap::new()),
                 image_failures: Mutex::new(HashMap::new()),
                 cookies: Mutex::new(BTreeMap::new()),
+                initialized: AtomicBool::new(false),
+                init_attempt: Mutex::new(None),
             }),
         };
-        client.api_init()?;
         Ok(client)
     }
 
@@ -189,7 +210,7 @@ impl JmClient {
         *failures.entry(domain.to_string()).or_insert(0) += 1;
     }
 
-    fn current_image_host(&self) -> String {
+    pub(crate) fn current_image_host(&self) -> String {
         if let Some(host) = self.inner.api_image_host.read().unwrap().clone() {
             return host;
         }
@@ -349,8 +370,43 @@ impl JmClient {
         }
     }
 
+    /// Make sure `/setting` has succeeded at least once.
+    ///
+    /// `/setting` only supplies a cookie and the preferred image host. It is
+    /// safe to continue API calls without it, so initialization is best-effort
+    /// and retried with a small cooldown after a failure.
+    fn ensure_initialized(&self) {
+        if self.inner.initialized.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(mut last_attempt) = self.inner.init_attempt.lock() else {
+            return;
+        };
+        if last_attempt
+            .map(|instant| instant.elapsed() < Duration::from_secs(5))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        *last_attempt = Some(Instant::now());
+        if self.api_init().is_ok() {
+            self.inner.initialized.store(true, Ordering::Release);
+        }
+    }
+
     /// One logical API GET with host rotation and decryption.
     fn api_json(&self, path: &str, params: &[(&str, String)]) -> Result<serde_json::Value> {
+        self.ensure_initialized();
+        self.api_json_raw(path, params)
+    }
+
+    fn retry_pause(attempt: usize) {
+        let millis = (80u64 * (attempt as u64 + 1)).min(800);
+        std::thread::sleep(Duration::from_millis(millis));
+    }
+
+    /// An API GET without lazy initialization (used by `/setting` itself).
+    fn api_json_raw(&self, path: &str, params: &[(&str, String)]) -> Result<serde_json::Value> {
         let ts = now_ts();
         let mut last_error: Option<Error> = None;
 
@@ -371,6 +427,9 @@ impl JmClient {
                 Err(err) => {
                     self.record_failure(&domain, false);
                     last_error = Some(err);
+                    if _attempt < self.retry_times() {
+                        Self::retry_pause(_attempt);
+                    }
                     continue;
                 }
             };
@@ -381,6 +440,9 @@ impl JmClient {
                 Err(err) => {
                     self.record_failure(&domain, false);
                     last_error = Some(err);
+                    if _attempt < self.retry_times() {
+                        Self::retry_pause(_attempt);
+                    }
                     continue;
                 }
             };
@@ -394,6 +456,9 @@ impl JmClient {
                     code: status as i64,
                     message: format!("unexpected HTTP status from {path}"),
                 });
+                if _attempt < self.retry_times() {
+                    Self::retry_pause(_attempt);
+                }
                 continue;
             }
 
@@ -402,6 +467,9 @@ impl JmClient {
                 Err(err) => {
                     self.record_failure(&domain, false);
                     last_error = Some(Error::Parse(format!("API JSON: {err}")));
+                    if _attempt < self.retry_times() {
+                        Self::retry_pause(_attempt);
+                    }
                     continue;
                 }
             };
@@ -416,6 +484,9 @@ impl JmClient {
                         code,
                         message: self.api_error_message(&obj, ts, &text),
                     });
+                    if _attempt < self.retry_times() {
+                        Self::retry_pause(_attempt);
+                    }
                     continue;
                 }
                 return Err(Error::Api {
@@ -486,7 +557,7 @@ impl JmClient {
     }
 
     fn api_init(&self) -> Result<()> {
-        let value = self.api_json("/setting", &[])?;
+        let value = self.api_json_raw("/setting", &[])?;
         if let Some(host) = value.get("img_host").and_then(|v| v.as_str()) {
             if !host.trim().is_empty() {
                 let host = host.trim().trim_end_matches('/').to_string();
@@ -541,7 +612,7 @@ impl JmClient {
         Ok(photo)
     }
 
-    fn fetch_scramble_id(&self, photo_id: &str) -> Result<String> {
+    pub(crate) fn fetch_scramble_id(&self, photo_id: &str) -> Result<String> {
         let params = vec![
             ("id", photo_id.to_string()),
             ("mode", "vertical".to_string()),
@@ -634,6 +705,95 @@ impl JmClient {
         api_parser::parse_api_list(&value, page)
     }
 
+    /// Popularity ranking for a day, week, month or all time.
+    ///
+    /// This uses the mobile category filter with sort `mv_t` / `mv_w` /
+    /// `mv_m` / `mv`, matching the Python client's `day_ranking` helpers.
+    pub fn ranking(&self, page: u32, period: RankPeriod) -> Result<SearchPage> {
+        self.categories_filter(page, period.time_range(), category::ALL, order::VIEWS, None)
+    }
+
+    /// Hot recommendations for a day/week/month/all-time period.
+    ///
+    /// Alias of [`JmClient::ranking`], matching the terminal command.
+    pub fn recommend(&self, page: u32, period: RankPeriod) -> Result<SearchPage> {
+        self.ranking(page, period)
+    }
+
+    /// Daily hot ranking.
+    pub fn daily_ranking(&self, page: u32) -> Result<SearchPage> {
+        self.ranking(page, RankPeriod::Day)
+    }
+
+    /// Weekly hot ranking.
+    pub fn weekly_ranking(&self, page: u32) -> Result<SearchPage> {
+        self.ranking(page, RankPeriod::Week)
+    }
+
+    /// Monthly hot ranking.
+    pub fn monthly_ranking(&self, page: u32) -> Result<SearchPage> {
+        self.ranking(page, RankPeriod::Month)
+    }
+
+    /// All-time hot ranking.
+    pub fn all_time_ranking(&self, page: u32) -> Result<SearchPage> {
+        self.ranking(page, RankPeriod::All)
+    }
+
+    /// Search albums carrying a tag (the API matches the tag name as a keyword).
+    pub fn search_tag(&self, tag: &str, page: u32) -> Result<SearchPage> {
+        self.search(tag, page)
+    }
+
+    /// Random recommendation feed (`/random_recommend`).
+    ///
+    /// Use [`JmClient::random_album`] when you want one concrete album. The
+    /// hot recommendation list is [`JmClient::recommend`].
+    pub fn random_recommend(&self) -> Result<SearchPage> {
+        let value = self.api_json("/random_recommend", &[])?;
+        api_parser::parse_api_list(&value, 1)
+    }
+
+    /// Pick one recommended album at random and return its full details.
+    pub fn random_album(&self) -> Result<AlbumDetail> {
+        let page = self.random_recommend()?;
+        if page.items.is_empty() {
+            return Err(Error::NotFound("random recommendation".into()));
+        }
+        let index = random_below(page.items.len());
+        self.album(&page.items[index].id)
+    }
+
+    /// Pick a random album from a search query, including tag searches.
+    ///
+    /// The page is chosen from the full result set, so a tag with hundreds of
+    /// albums is sampled more evenly than just using the first page.
+    pub fn random_album_in(&self, query: &SearchQuery) -> Result<AlbumDetail> {
+        let first = self.search_with(&query.clone().page(1))?;
+        if first.items.is_empty() {
+            return Err(Error::NotFound("search result".into()));
+        }
+        let page_count = first.page_count().max(1) as u32;
+        let page = 1 + random_below(page_count as usize) as u32;
+        let selected = if page == 1 {
+            first
+        } else {
+            let page = self.search_with(&query.clone().page(page))?;
+            if page.items.is_empty() {
+                self.search_with(&query.clone().page(1))?
+            } else {
+                page
+            }
+        };
+        let index = random_below(selected.items.len());
+        self.album(&selected.items[index].id)
+    }
+
+    /// Related albums shown on an album detail page.
+    pub fn related(&self, album_id: impl ToString) -> Result<Vec<crate::entity::RelatedAlbum>> {
+        Ok(self.album(album_id)?.related)
+    }
+
     /// Hot search tags.
     pub fn hot_tags(&self) -> Result<Vec<String>> {
         let value = self.api_json("/hot_tags", &[])?;
@@ -658,12 +818,15 @@ impl JmClient {
 
         let mut candidates: Vec<String> = Vec::new();
         if is_media {
-            // Configured CDNs first. The host embedded in the URL (often the
-            // freshest /setting host) is only a fallback, because some
-            // /setting hosts time out and would slow down every page.
-            for domain in self.inner.image_domains.read().unwrap().iter() {
-                if !candidates.contains(domain) {
-                    candidates.push(domain.clone());
+            // Follow the upstream client: prefer the freshest host returned
+            // by `/setting`, then the URL's own host, then configured CDNs.
+            // A host that worked recently stays at the front.
+            if let Some(preferred) = self.inner.preferred_image_host.read().unwrap().clone() {
+                candidates.push(preferred);
+            }
+            if let Some(host) = self.inner.api_image_host.read().unwrap().clone() {
+                if !candidates.contains(&host) {
+                    candidates.push(host);
                 }
             }
             if let Some(host) = parsed.host_str() {
@@ -672,20 +835,13 @@ impl JmClient {
                     candidates.push(original);
                 }
             }
-            if let Some(host) = self.inner.api_image_host.read().unwrap().clone() {
-                if !candidates.contains(&host) {
-                    candidates.push(host);
+            for domain in self.inner.image_domains.read().unwrap().iter() {
+                if !candidates.contains(domain) {
+                    candidates.push(domain.clone());
                 }
             }
             let failures = self.inner.image_failures.lock().unwrap().clone();
-            let preferred = self.inner.preferred_image_host.read().unwrap().clone();
-            if let Some(preferred_host) = preferred {
-                candidates.retain(|domain| domain != &preferred_host);
-                candidates.insert(0, preferred_host);
-                candidates[1..].sort_by_key(|domain| failures.get(domain).copied().unwrap_or(0));
-            } else {
-                candidates.sort_by_key(|domain| failures.get(domain).copied().unwrap_or(0));
-            }
+            candidates.sort_by_key(|domain| failures.get(domain).copied().unwrap_or(0));
         } else {
             candidates.push(image_url.to_string());
         }
@@ -771,5 +927,20 @@ impl JmClient {
             }
         }
         Err(last_error.unwrap_or_else(|| Error::Image("all image hosts failed".into())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn construction_does_not_touch_the_network() {
+        let option = JmOption::api()
+            .with_domains(["http://127.0.0.1:1"])
+            .with_timeout(Duration::from_millis(50));
+        let client = JmClient::new(option).expect("client construction is offline");
+        assert_eq!(client.option().domains, vec!["http://127.0.0.1:1"]);
+        assert!(!client.inner.initialized.load(Ordering::Acquire));
     }
 }

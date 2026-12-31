@@ -1,6 +1,6 @@
 [package]
 name = "jmcomic"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A small Rust library and terminal tool for JMComic search and downloads."
 license = "MIT"
@@ -17,6 +17,8 @@ path = "src/lib.rs"
 [dependencies]
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", "brotli"] }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+libc = "0.2"
 url = "2"
 base64 = "0.22"
 aes = "0.8"

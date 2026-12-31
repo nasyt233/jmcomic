@@ -2,14 +2,26 @@
 
 use jmcomic::{
     order, pack_files, pack_paths, parse_id, time_range, AlbumDetail, DirRule, DownloadOptions,
-    DownloadProgress, DownloadReport, JmClient, JmOption, PackFormat, PhotoDetail, SearchPage,
-    SearchQuery,
+    DownloadProgress, DownloadReport, JmClient, JmOption, PackFormat, PhotoDetail, RankPeriod,
+    SearchPage, SearchQuery,
 };
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Duration;
+
+#[cfg(unix)]
+fn restore_default_sigpipe() {
+    // Rust ignores SIGPIPE, which turns `jmcomic ... | head` into a panic.
+    // CLI tools normally die quietly on a closed pipe.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn restore_default_sigpipe() {}
 
 const HELP: &str = "\
 jmcomic - JMComic 终端工具
@@ -19,6 +31,11 @@ jmcomic - JMComic 终端工具
   jmcomic photo <章节ID>... [选项]    下载单个章节
   jmcomic search <关键词> [选项]      搜索
   jmcomic info <ID>                   查看本子详细信息
+  jmcomic random                      随机获取一个本子并显示详情
+  jmcomic latest [选项]               最近更新
+  jmcomic hot [day|week|month|all]    热门排行（别名 recommend / ranking）
+  jmcomic related <ID>                与本子相关的推荐
+  jmcomic tags                        热门标签
   jmcomic download <ID>... [选项]     显式下载本子
   jmcomic pack <路径>... --pack <格式> [选项]  打包已有图片
 
@@ -33,11 +50,16 @@ ID 支持:
       --pack <FORMAT>     下载后打包为 zip 或 pdf（别名 --format）
       --password <PWD>    压缩包/PDF 密码，默认无
       --archive <FILE>    指定 zip/pdf 输出路径
+      --delete-after-pack 打包成功后删除已下载的图片文件夹
+      --cleanup           --delete-after-pack 的别名
       --domain <HOST>     指定 API 域名，可重复
       --timeout <SECS>    请求超时（默认 30）
-      --retries <N>       失败重试次数（默认 3）
+      --retries <N>       失败重试次数（默认 6）
       --proxy <URL>       HTTP(S) 代理
       --user-agent <UA>   自定义 User-Agent
+      --json              以 JSON 输出查询结果
+      --period <P>        热门时间范围：day(默认) week month all
+      -tag, --tag <TAG>   按标签过滤，适用于查询和下载命令，可重复
 
 搜索选项:
       --page <N>          页码（默认 1）
@@ -51,9 +73,20 @@ ID 支持:
   jmcomic JM500000 -o ./downloads -j 8
   jmcomic 500000jm
   jmcomic info 500000
+  jmcomic random
+  jmcomic latest --page 1
+  jmcomic hot day
+  jmcomic hot week
+  jmcomic recommend month
+  jmcomic latest -tag c108
+  jmcomic JM500000 -tag c108
+  jmcomic related 500000
+  jmcomic tags
   jmcomic 500000 --pack zip
+  jmcomic 500000 --pack zip --delete-after-pack
   jmcomic 500000 --pack pdf --password 1234
   jmcomic pack ./本子名 --pack zip --archive 500000.zip
+  jmcomic pack ./本子名 --pack zip --delete-after-pack
   jmcomic photo 500001
   jmcomic search 关键词 --page 2 --order tf --time m
 ";
@@ -76,6 +109,10 @@ struct Options {
     pack: Option<PackFormat>,
     password: Option<String>,
     archive: Option<PathBuf>,
+    json: bool,
+    period: RankPeriod,
+    tags: Vec<String>,
+    delete_after_pack: bool,
 }
 
 impl Default for Options {
@@ -98,6 +135,10 @@ impl Default for Options {
             pack: None,
             password: None,
             archive: None,
+            json: false,
+            period: RankPeriod::Day,
+            tags: Vec::new(),
+            delete_after_pack: false,
         }
     }
 }
@@ -107,6 +148,11 @@ enum Command {
     Download { ids: Vec<String>, chapter: bool },
     Search { keyword: String },
     Info { id: String },
+    Random,
+    Latest,
+    Hot { period: Option<RankPeriod> },
+    Related { id: String },
+    Tags,
     Pack { inputs: Vec<PathBuf> },
 }
 
@@ -179,7 +225,16 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             _ => (arg, None),
         };
         if inline.is_some()
-            && matches!(name, "--no-decode" | "--overwrite" | "--help" | "--version")
+            && matches!(
+                name,
+                "--no-decode"
+                    | "--overwrite"
+                    | "--json"
+                    | "--delete-after-pack"
+                    | "--cleanup"
+                    | "--help"
+                    | "--version"
+            )
         {
             return Err(format!("{name} 不接受参数"));
         }
@@ -210,6 +265,20 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             }
             "--proxy" => options.proxy = Some(value(&mut i, "--proxy")?),
             "--user-agent" => options.user_agent = Some(value(&mut i, "--user-agent")?),
+            "--json" => options.json = true,
+            "--period" => {
+                let raw = value(&mut i, "--period")?;
+                options.period = RankPeriod::parse(&raw).ok_or_else(|| {
+                    format!("无效的热门时间范围: {raw}（可选 day/week/month/all）")
+                })?;
+            }
+            "-tag" | "--tag" => {
+                let tag = value(&mut i, "--tag")?.trim().to_string();
+                if tag.is_empty() {
+                    return Err("--tag 不能为空".to_string());
+                }
+                options.tags.push(tag);
+            }
             "--page" => {
                 options.page = parse_number(&value(&mut i, "--page")?, "--page", 1, 100_000)?;
             }
@@ -232,6 +301,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             }
             "--password" => options.password = Some(value(&mut i, "--password")?),
             "--archive" => options.archive = Some(PathBuf::from(value(&mut i, "--archive")?)),
+            "--delete-after-pack" | "--cleanup" => options.delete_after_pack = true,
             _ if name.starts_with('-') && name != "-" => {
                 return Err(format!("未知选项: {name}"));
             }
@@ -285,6 +355,47 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             }
             Command::Info { id }
         }
+        "random" | "rand" => {
+            if positionals.len() > 1 {
+                return Err("random 不接受参数".to_string());
+            }
+            Command::Random
+        }
+        "latest" | "updates" | "new" => {
+            if positionals.len() > 1 {
+                return Err("latest 不接受额外参数（页码请用 --page）".to_string());
+            }
+            Command::Latest
+        }
+        "hot" | "ranking" | "rank" | "recommend" | "recommendation" | "rec" => {
+            let mut rest = positionals.into_iter().skip(1);
+            let period = match rest.next() {
+                Some(raw) => Some(
+                    RankPeriod::parse(&raw).ok_or_else(|| format!("无效的热门时间范围: {raw}"))?,
+                ),
+                None => None,
+            };
+            if rest.next().is_some() {
+                return Err("hot 只接受一个时间范围参数".to_string());
+            }
+            Command::Hot { period }
+        }
+        "related" | "rel" => {
+            let mut rest = positionals.into_iter().skip(1);
+            let Some(id) = rest.next() else {
+                return Err("related 需要一个本子 ID".to_string());
+            };
+            if rest.next().is_some() {
+                return Err("related 只接受一个 ID".to_string());
+            }
+            Command::Related { id }
+        }
+        "tags" | "hot-tags" | "hot_tags" => {
+            if positionals.len() > 1 {
+                return Err("tags 不接受参数".to_string());
+            }
+            Command::Tags
+        }
         "pack" => {
             let inputs: Vec<PathBuf> = positionals.into_iter().skip(1).map(PathBuf::from).collect();
             if inputs.is_empty() {
@@ -301,19 +412,41 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     if options.month.is_some() && options.year.is_none() {
         return Err("--month 需要和 --year 一起使用".to_string());
     }
-    if matches!(command, Command::Search { .. } | Command::Info { .. })
-        && (options.pack.is_some() || options.password.is_some() || options.archive.is_some())
+    let query_command = matches!(
+        &command,
+        Command::Search { .. }
+            | Command::Info { .. }
+            | Command::Random
+            | Command::Latest
+            | Command::Hot { .. }
+            | Command::Related { .. }
+            | Command::Tags
+    );
+    if query_command
+        && (options.pack.is_some()
+            || options.password.is_some()
+            || options.archive.is_some()
+            || options.delete_after_pack)
     {
-        return Err("search/info 不支持 --pack / --password / --archive".to_string());
+        return Err("查询命令不支持 --pack / --password / --archive".to_string());
     }
     if matches!(command, Command::Pack { .. }) && options.pack.is_none() {
         return Err("pack 需要指定格式：--pack zip 或 --pack pdf".to_string());
+    }
+    if matches!(command, Command::Pack { .. }) && !options.tags.is_empty() {
+        return Err("pack 只处理本地文件，不支持 --tag".to_string());
     }
     if options.archive.is_some() && options.pack.is_none() {
         return Err("--archive 需要和 --pack / --format 一起使用".to_string());
     }
     if options.password.is_some() && options.pack.is_none() {
         return Err("--password 需要和 --pack / --format 一起使用".to_string());
+    }
+    if options.delete_after_pack
+        && options.pack.is_none()
+        && !matches!(command, Command::Pack { .. })
+    {
+        return Err("--delete-after-pack 需要和 --pack 一起使用".to_string());
     }
     if let Command::Download { ids, .. } = &command {
         if options.archive.is_some() && ids.len() != 1 {
@@ -325,6 +458,7 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
 }
 
 fn main() -> ExitCode {
+    restore_default_sigpipe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (options, command) = match parse_args(&args) {
         Ok(Parsed::Help) => {
@@ -347,6 +481,7 @@ fn main() -> ExitCode {
     let target_ids: Vec<&String> = match &command {
         Command::Download { ids, .. } => ids.iter().collect(),
         Command::Info { id } => vec![id],
+        Command::Related { id } => vec![id],
         _ => Vec::new(),
     };
     for id in target_ids {
@@ -358,7 +493,11 @@ fn main() -> ExitCode {
 
     if let Command::Pack { inputs } = &command {
         return match run_pack(inputs, &options) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => {
+                eprintln!("打包已完成，但删除图片文件夹失败");
+                ExitCode::from(1)
+            }
             Err(err) => {
                 eprintln!("打包失败: {err}");
                 ExitCode::from(1)
@@ -382,7 +521,12 @@ fn main() -> ExitCode {
     let result = match command {
         Command::Download { ids, chapter } => run_downloads(&client, &ids, chapter, &options),
         Command::Search { keyword } => run_search(&client, &keyword, &options),
-        Command::Info { id } => run_info(&client, &id),
+        Command::Info { id } => run_info(&client, &id, &options),
+        Command::Random => run_random(&client, &options),
+        Command::Latest => run_latest(&client, &options),
+        Command::Hot { period } => run_hot(&client, period.unwrap_or(options.period), &options),
+        Command::Related { id } => run_related(&client, &id, &options),
+        Command::Tags => run_tags(&client, &options),
         Command::Pack { .. } => unreachable!("handled above"),
     };
 
@@ -548,6 +692,10 @@ fn run_downloads(
         let result = if chapter {
             match client.photo(id) {
                 Ok(photo) => {
+                    if !photo_matches_tags(&photo, &args.tags) {
+                        println!("    跳过: 不匹配标签 {}", args.tags.join(", "));
+                        continue;
+                    }
                     print_photo_info(&photo);
                     let progress = |event: &DownloadProgress| {
                         if let Ok(mut reporter) = reporter.lock() {
@@ -561,6 +709,10 @@ fn run_downloads(
         } else {
             match client.album(id) {
                 Ok(album) => {
+                    if !album_matches_tags(&album, &args.tags) {
+                        println!("    跳过: 不匹配标签 {}", args.tags.join(", "));
+                        continue;
+                    }
                     print_album_info(&album, Some(12));
                     let progress = |event: &DownloadProgress| {
                         if let Ok(mut reporter) = reporter.lock() {
@@ -587,7 +739,22 @@ fn run_downloads(
                     );
                 }
                 if let Some(format) = args.pack {
-                    all_ok &= package_download(&report, id, args, format);
+                    match package_download(&report, id, args, format) {
+                        Some(archive) => {
+                            if args.delete_after_pack {
+                                if report.is_complete() {
+                                    all_ok &= cleanup_downloaded_folders(
+                                        &report.files,
+                                        &archive,
+                                        &args.output,
+                                    );
+                                } else {
+                                    eprintln!("    有失败项，保留已下载文件夹以便续传（未删除）");
+                                }
+                            }
+                        }
+                        None => all_ok = false,
+                    }
                 }
             }
             Err(err) => {
@@ -599,9 +766,149 @@ fn run_downloads(
     Ok(all_ok)
 }
 
-fn run_info(client: &JmClient, id: &str) -> jmcomic::Result<bool> {
+fn print_json<T: serde::Serialize>(value: &T) -> jmcomic::Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+fn normalized_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').to_lowercase()
+}
+
+fn tag_query(tags: &[String]) -> String {
+    tags.join(" ")
+}
+
+fn album_matches_tags(album: &AlbumDetail, tags: &[String]) -> bool {
+    tags.iter().all(|wanted| {
+        let wanted = normalized_tag(wanted);
+        album.tags.iter().any(|tag| normalized_tag(tag) == wanted)
+    })
+}
+
+fn photo_matches_tags(photo: &PhotoDetail, tags: &[String]) -> bool {
+    match &photo.from_album {
+        Some(album) => album_matches_tags(album, tags),
+        None => tags.iter().all(|wanted| {
+            let wanted = normalized_tag(wanted);
+            photo.tags.iter().any(|tag| normalized_tag(tag) == wanted)
+        }),
+    }
+}
+
+fn run_info(client: &JmClient, id: &str, args: &Options) -> jmcomic::Result<bool> {
     let album = client.album(id)?;
+    if !album_matches_tags(&album, &args.tags) {
+        eprintln!("{id} 不匹配标签 {}", args.tags.join(", "));
+        return Ok(false);
+    }
+    if args.json {
+        print_json(&album)?;
+        return Ok(true);
+    }
     print_album_info(&album, None);
+    Ok(true)
+}
+
+fn run_random(client: &JmClient, args: &Options) -> jmcomic::Result<bool> {
+    let album = if args.tags.is_empty() {
+        client.random_album()?
+    } else {
+        client.random_album_in(&SearchQuery::new(tag_query(&args.tags)))?
+    };
+    if args.json {
+        print_json(&album)?;
+        return Ok(true);
+    }
+    println!("随机本子:");
+    print_album_info(&album, Some(12));
+    Ok(true)
+}
+
+fn run_latest(client: &JmClient, args: &Options) -> jmcomic::Result<bool> {
+    let page = if args.tags.is_empty() {
+        client.latest(args.page)?
+    } else {
+        client.search_with(
+            &SearchQuery::new(tag_query(&args.tags))
+                .page(args.page)
+                .order_by(order::LATEST),
+        )?
+    };
+    if args.json {
+        print_json(&page)?;
+        return Ok(true);
+    }
+    println!("最近更新:");
+    print_search_page(&page);
+    Ok(true)
+}
+
+fn run_hot(client: &JmClient, period: RankPeriod, args: &Options) -> jmcomic::Result<bool> {
+    let page = if args.tags.is_empty() {
+        client.ranking(args.page, period)?
+    } else {
+        client.search_with(
+            &SearchQuery::new(tag_query(&args.tags))
+                .page(args.page)
+                .order_by(period.order_by()),
+        )?
+    };
+    if args.json {
+        print_json(&page)?;
+        return Ok(true);
+    }
+    println!("{}:", period.label());
+    print_search_page(&page);
+    Ok(true)
+}
+
+fn run_related(client: &JmClient, id: &str, args: &Options) -> jmcomic::Result<bool> {
+    let mut related = client.related(id)?;
+    if !args.tags.is_empty() {
+        related.retain(|item| {
+            client
+                .album(&item.album_id)
+                .map(|album| album_matches_tags(&album, &args.tags))
+                .unwrap_or(false)
+        });
+    }
+    if args.json {
+        print_json(&related)?;
+        return Ok(true);
+    }
+    println!("相关推荐: {} 个", related.len());
+    for (index, item) in related.iter().enumerate() {
+        println!(
+            "{:>3}. [{}] {}",
+            index + 1,
+            item.album_id,
+            one_line(&item.name)
+        );
+        if !item.author.is_empty() {
+            println!("     作者: {}", one_line(&item.author));
+        }
+    }
+    Ok(true)
+}
+
+fn run_tags(client: &JmClient, args: &Options) -> jmcomic::Result<bool> {
+    let mut tags = client.hot_tags()?;
+    if !args.tags.is_empty() {
+        tags.retain(|tag| {
+            args.tags
+                .iter()
+                .any(|wanted| normalized_tag(tag).contains(&normalized_tag(wanted)))
+        });
+    }
+    if args.json {
+        print_json(&tags)?;
+        return Ok(true);
+    }
+    println!("热门标签: {}", tags.len());
+    for tag in tags {
+        println!("  {tag}");
+    }
     Ok(true)
 }
 
@@ -703,10 +1010,114 @@ fn dash(text: &str) -> &str {
     }
 }
 
-fn package_download(report: &DownloadReport, id: &str, args: &Options, format: PackFormat) -> bool {
+fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut parents = paths
+        .iter()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .filter_map(|path| path.parent().map(Path::to_path_buf));
+    let mut common = parents.next()?;
+    for parent in parents {
+        while !parent.starts_with(&common) {
+            common = common.parent()?.to_path_buf();
+        }
+    }
+    Some(common)
+}
+
+fn delete_folder_safely(dir: &Path, archive: &Path, protected: &[PathBuf]) -> bool {
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(_) => return true,
+    };
+    if meta.file_type().is_symlink() {
+        eprintln!("不删除符号链接目录: {}", dir.display());
+        return false;
+    }
+    if !meta.is_dir() {
+        return true;
+    }
+    let dir = match std::fs::canonicalize(dir) {
+        Ok(path) => path,
+        Err(_) => return false,
+    };
+    let archive = match std::fs::canonicalize(archive) {
+        Ok(path) => path,
+        Err(err) => {
+            eprintln!("无法确认归档位置，跳过删除: {err}");
+            return false;
+        }
+    };
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|path| std::fs::canonicalize(path).ok());
+    if cwd
+        .as_ref()
+        .map(|cwd| cwd.starts_with(&dir))
+        .unwrap_or(true)
+    {
+        eprintln!("拒绝删除当前目录或其上级目录: {}", dir.display());
+        return false;
+    }
+    if archive.starts_with(&dir) {
+        eprintln!("归档文件位于待删除目录内，跳过删除: {}", dir.display());
+        return false;
+    }
+    for protected in protected {
+        if let Ok(path) = std::fs::canonicalize(protected) {
+            if path.starts_with(&dir) {
+                eprintln!("待删除目录包含受保护路径，跳过删除: {}", dir.display());
+                return false;
+            }
+        }
+    }
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {
+            println!("    已删除文件夹: {}", dir.display());
+            true
+        }
+        Err(err) => {
+            eprintln!("删除文件夹失败 {}: {err}", dir.display());
+            false
+        }
+    }
+}
+
+fn cleanup_downloaded_folders(files: &[PathBuf], archive: &Path, output: &Path) -> bool {
+    let Some(dir) = common_parent(files) else {
+        return true;
+    };
+    delete_folder_safely(&dir, archive, &[output.to_path_buf()])
+}
+
+fn cleanup_pack_inputs(inputs: &[PathBuf], archive: &Path) -> bool {
+    let mut ok = true;
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for input in inputs {
+        if !input.is_dir() {
+            continue;
+        }
+        let canonical = match std::fs::canonicalize(input) {
+            Ok(path) => path,
+            Err(_) => continue,
+        };
+        if seen.contains(&canonical) {
+            continue;
+        }
+        seen.push(canonical);
+        ok &= delete_folder_safely(input, archive, &[]);
+    }
+    ok
+}
+
+fn package_download(
+    report: &DownloadReport,
+    id: &str,
+    args: &Options,
+    format: PackFormat,
+) -> Option<PathBuf> {
     if report.files.is_empty() {
         eprintln!("没有可打包的图片");
-        return false;
+        return None;
     }
     if !report.is_complete() {
         eprintln!("存在失败项，将打包已成功下载的图片");
@@ -719,7 +1130,7 @@ fn package_download(report: &DownloadReport, id: &str, args: &Options, format: P
                 .join(format!("{numeric}.{}", format.extension())),
             Err(err) => {
                 eprintln!("无法生成归档文件名: {err}");
-                return false;
+                return None;
             }
         },
     };
@@ -737,16 +1148,16 @@ fn package_download(report: &DownloadReport, id: &str, args: &Options, format: P
                 pack.files,
                 pack.bytes
             );
-            true
+            Some(pack.output)
         }
         Err(err) => {
             eprintln!("打包失败: {err}");
-            false
+            None
         }
     }
 }
 
-fn run_pack(inputs: &[PathBuf], args: &Options) -> jmcomic::Result<()> {
+fn run_pack(inputs: &[PathBuf], args: &Options) -> jmcomic::Result<bool> {
     let format = args
         .pack
         .ok_or_else(|| jmcomic::Error::InvalidInput("pack requires --pack zip|pdf".into()))?;
@@ -772,11 +1183,22 @@ fn run_pack(inputs: &[PathBuf], args: &Options) -> jmcomic::Result<()> {
         report.files,
         report.bytes
     );
-    Ok(())
+    if args.delete_after_pack && !cleanup_pack_inputs(inputs, &report.output) {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn print_report(report: &DownloadReport) -> bool {
-    println!("    完成: {} 张图片", report.files.len());
+    if report.skipped > 0 {
+        println!(
+            "    完成: {} 张图片（跳过 {} 张已存在）",
+            report.files.len(),
+            report.skipped
+        );
+    } else {
+        println!("    完成: {} 张图片", report.files.len());
+    }
     if report.failures.is_empty() {
         return true;
     }
@@ -791,7 +1213,12 @@ fn print_report(report: &DownloadReport) -> bool {
 }
 
 fn run_search(client: &JmClient, keyword: &str, args: &Options) -> jmcomic::Result<bool> {
-    let mut query = SearchQuery::new(keyword)
+    let text = if args.tags.is_empty() {
+        keyword.to_string()
+    } else {
+        format!("{keyword} {}", tag_query(&args.tags))
+    };
+    let mut query = SearchQuery::new(text)
         .page(args.page)
         .order_by(&args.order)
         .time(&args.time);
@@ -799,7 +1226,11 @@ fn run_search(client: &JmClient, keyword: &str, args: &Options) -> jmcomic::Resu
         query = query.year_month(year, args.month);
     }
     let page = client.search_with(&query)?;
-    print_search_page(&page);
+    if args.json {
+        print_json(&page)?;
+    } else {
+        print_search_page(&page);
+    }
     Ok(true)
 }
 
@@ -926,6 +1357,113 @@ mod tests {
             Parsed::Run(_, Command::Info { id }) => assert_eq!(id, "JM123"),
             other => panic!("unexpected parse: {other:?}"),
         }
+    }
+
+    #[test]
+    fn hot_commands_and_tag_filters_parse() {
+        match parse(&["hot"]).unwrap() {
+            Parsed::Run(options, Command::Hot { period }) => {
+                assert_eq!(options.period, RankPeriod::Day);
+                assert_eq!(period, None);
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+        match parse(&[
+            "recommend",
+            "month",
+            "-tag",
+            "c108",
+            "--tag=原神",
+            "--period",
+            "week",
+        ])
+        .unwrap()
+        {
+            Parsed::Run(options, Command::Hot { period }) => {
+                assert_eq!(period, Some(RankPeriod::Month));
+                assert_eq!(options.period, RankPeriod::Week);
+                assert_eq!(options.tags, vec!["c108", "原神"]);
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+        assert!(parse(&["hot", "year"]).is_err());
+        assert!(parse(&["123", "-tag"]).is_err());
+    }
+
+    #[test]
+    fn read_only_commands_reject_packaging_options() {
+        for command in [
+            vec!["random"],
+            vec!["latest"],
+            vec!["hot", "week"],
+            vec!["related", "123"],
+            vec!["tags"],
+        ] {
+            let mut args = command;
+            args.extend(["--pack", "zip"]);
+            assert!(parse(&args).is_err(), "apparently accepted: {args:?}");
+        }
+        assert!(parse(&["pack", "./dir", "--pack", "zip", "-tag", "c108"]).is_err());
+    }
+
+    #[test]
+    fn delete_after_pack_requires_archiving() {
+        assert!(parse(&["123", "--pack", "zip", "--delete-after-pack"]).is_ok());
+        assert!(parse(&["123", "--delete-after-pack"]).is_err());
+        assert!(parse(&["123", "--delete-after-pack", "--pack", "zip"]).is_ok());
+        assert!(parse(&["latest", "--delete-after-pack"]).is_err());
+        assert!(parse(&["pack", "./dir", "--pack", "zip", "--cleanup"]).is_ok());
+    }
+
+    #[test]
+    fn cleanup_removes_only_the_download_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-cleanup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let album = root.join("album");
+        std::fs::create_dir_all(&album).unwrap();
+        let first = album.join("00001.jpg");
+        let second = album.join("00002.jpg");
+        std::fs::write(&first, b"1").unwrap();
+        std::fs::write(&second, b"2").unwrap();
+        let archive = root.join("album.zip");
+        std::fs::write(&archive, b"zip").unwrap();
+
+        assert!(cleanup_downloaded_folders(
+            &[first, second],
+            &archive,
+            &root
+        ));
+        assert!(!album.exists());
+        assert!(archive.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_refuses_to_delete_a_folder_containing_the_archive() {
+        let root = std::env::temp_dir().join(format!(
+            "jmcomic-cleanup-safe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let album = root.join("album");
+        std::fs::create_dir_all(&album).unwrap();
+        let image = album.join("00001.jpg");
+        std::fs::write(&image, b"1").unwrap();
+        let archive = album.join("album.zip");
+        std::fs::write(&archive, b"zip").unwrap();
+
+        assert!(!cleanup_downloaded_folders(&[image], &archive, &root));
+        assert!(archive.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

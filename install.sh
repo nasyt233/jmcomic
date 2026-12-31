@@ -3,7 +3,7 @@ set -e
 
 # ============ 项目配置（不同项目只改这里） ============
 APP_NAME="jmcomic"
-GITCODE_REPO="nasyt/jmcomic"
+GITCODE_REPO="nasyt233/jmcomic"
 GITHUB_REPO="nasyt233/jmcomic"
 GITCODE_API="https://api.gitcode.com/api/v5/repos/${GITCODE_REPO}/releases/latest"
 GITCODE_DL="https://gitcode.com/${GITCODE_REPO}/releases/download"
@@ -107,7 +107,7 @@ main() {
 
     if [ "$downloaded" -ne 1 ]; then
         err "所有下载源均失败"
-        err "请手动下载: https://github.com/${GITHUB_REPO}/releases"
+        err "请手动下载: https://gitcode.com/${GITCODE_REPO}/releases 或 https://github.com/${GITHUB_REPO}/releases"
         exit 1
     fi
 

@@ -9,7 +9,7 @@ use base64::Engine;
 use md5::{Digest, Md5};
 use serde_json::Value;
 
-pub(crate) const APP_VERSION: &str = "2.1.15";
+pub(crate) const APP_VERSION: &str = "2.1.17";
 pub(crate) const APP_TOKEN_SECRET: &str = "185Hcomic3PAPP7R";
 pub(crate) const APP_TOKEN_SECRET_2: &str = "18comicAPPContent";
 pub(crate) const APP_DATA_SECRET: &str = "185Hcomic3PAPP7R";

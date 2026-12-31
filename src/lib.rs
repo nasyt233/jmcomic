@@ -4,11 +4,17 @@
 //! [`jmcomic`](https://pypi.org/project/jmcomic/) package:
 //!
 //! - mobile encrypted API with host rotation and image CDN fallback;
-//! - search, category browsing, latest updates and hot tags;
+//! - search, tag search, category browsing and latest updates;
+//! - daily/weekly/monthly/all-time hot rankings, random albums, related
+//!   albums and hot tags;
 //! - album and chapter detail parsing;
 //! - image download with strip unscrambling and CDN fallback;
 //! - album/chapter download with configurable directory templates;
 //! - ZIP/PDF packaging with optional passwords.
+//!
+//! Returned models implement [`serde::Serialize`], so they can be written as
+//! JSON directly. Client initialization is lazy and network failures are
+//! retried rather than making `JmClient::new` fail at startup.
 //!
 //! The crate also ships a `jmcomic` binary (see the README for CLI usage).
 //!
@@ -57,7 +63,7 @@ mod parser;
 mod query;
 
 pub use client::JmClient;
-pub use config::{category, order, time_range, JmOption};
+pub use config::{category, order, time_range, JmOption, RankPeriod};
 pub use download::{
     decode_image_bytes, DirRule, DownloadFailure, DownloadOptions, DownloadProgress, DownloadReport,
 };
